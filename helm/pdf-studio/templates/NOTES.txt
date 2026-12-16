@@ -1,0 +1,15 @@
+PDF Studio has been deployed.
+
+1. Access the UI:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}
+{{- end }}
+{{- else }}
+  kubectl port-forward svc/{{ include "pdf-studio.fullname" . }}-frontend 3000:{{ .Values.frontend.service.port }}
+  Open http://localhost:3000
+{{- end }}
+
+2. Direct API & Health Check:
+  kubectl port-forward svc/pdf-engine 8080:{{ .Values.engine.service.port }}
+  curl http://localhost:8080/q/health

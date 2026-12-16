@@ -1,0 +1,121 @@
+export interface PageInfo {
+  pageNumber: number;
+  widthPt: number;
+  heightPt: number;
+  rotation: number;
+}
+
+export interface DocumentInfo {
+  id: string;
+  filename: string;
+  pageCount: number;
+  sizeBytes: number;
+  version: number;
+  canUndo: boolean;
+  pages: PageInfo[];
+}
+
+export interface TextRunDto {
+  id: string;
+  pageNumber: number;
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontName: string;
+  fontSizePt: number;
+  colorHex: string;
+}
+
+export interface TextEditOp {
+  pageNumber: number;
+  originalText: string;
+  newText: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontSizePt: number;
+  colorHex: string;
+}
+
+export interface EditTextResponse {
+  document: DocumentInfo;
+  streamEdits: number;
+  overlayFallbacks: number;
+  warnings: string[];
+}
+
+export interface OcrResponse {
+  document: DocumentInfo;
+  pagesProcessed: number;
+  wordsRecognized: number;
+}
+
+export interface FormFieldDto {
+  name: string;
+  fieldType: string;
+  value: string | null;
+  readOnly: boolean;
+  options: string[];
+}
+
+export interface AnnotationItem {
+  kind: 'highlight' | 'rect' | 'freehand';
+  pageNumber: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  colorHex: string;
+  opacity: number;
+  points?: number[][];
+}
+
+export interface RedactArea {
+  pageNumber: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface RedactResponse {
+  document: DocumentInfo;
+  redactedGlyphs: number;
+  metadataStripped: boolean;
+}
+
+export interface OrganizePageItem {
+  pageNumber: number;
+  rotateDelta: number;
+}
+
+export interface SearchRedactResponse {
+  document: DocumentInfo;
+  matchesFound: number;
+  pagesAffected: number;
+  redactedGlyphs: number;
+  metadataStripped: boolean;
+}
+
+export interface JobInfo {
+  id: string;
+  documentId: string;
+  jobType: string;
+  status: 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+  message: string | null;
+  createdAt: string | null;
+  completedAt: string | null;
+}
+
+export type EditorTool =
+  | 'view'
+  | 'edit-text'
+  | 'add-text'
+  | 'highlight'
+  | 'redact'
+  | 'crop'
+  | 'sign'
+  | 'add-image';

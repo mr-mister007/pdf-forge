@@ -1,0 +1,17 @@
+{{- if .Values.engine.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "pdf-studio.fullname" . }}-data
+  labels:
+    {{- include "pdf-studio.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if .Values.engine.persistence.storageClass }}
+  storageClassName: {{ .Values.engine.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.engine.persistence.size }}
+{{- end }}

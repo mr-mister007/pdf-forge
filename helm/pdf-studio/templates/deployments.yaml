@@ -1,0 +1,113 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pdf-studio.fullname" . }}-engine
+  labels:
+    {{- include "pdf-studio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: engine
+spec:
+  replicas: {{ .Values.engine.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "pdf-studio.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: engine
+  template:
+    metadata:
+      labels:
+        {{- include "pdf-studio.labels" . | nindent 8 }}
+        app.kubernetes.io/component: engine
+    spec:
+      containers:
+        - name: pdf-engine
+          image: "{{ .Values.engine.image.repository }}:{{ .Values.engine.image.tag }}"
+          imagePullPolicy: {{ .Values.engine.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: PDFSTUDIO_STORAGE_DIR
+              value: {{ .Values.engine.persistence.mountPath | quote }}
+            - name: PDFSTUDIO_TESSERACT_CMD
+              value: {{ .Values.engine.env.tesseractCmd | quote }}
+            - name: PDFSTUDIO_BLOB_MODE
+              value: {{ .Values.engine.env.blobMode | quote }}
+            - name: SEAWEED_FILER_URL
+              value: {{ .Values.engine.env.seaweedFilerUrl | quote }}
+            - name: POSTGRES_JDBC_URL
+              value: {{ .Values.engine.env.postgresJdbcUrl | quote }}
+            - name: POSTGRES_USER
+              value: {{ .Values.engine.env.postgresUser | quote }}
+            - name: POSTGRES_PASSWORD
+              value: {{ .Values.engine.env.postgresPassword | quote }}
+            - name: REDIS_URL
+              value: {{ .Values.engine.env.redisUrl | quote }}
+          readinessProbe:
+            httpGet:
+              path: /q/health/ready
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /q/health/live
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.engine.resources | nindent 12 }}
+          {{- if .Values.engine.persistence.enabled }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.engine.persistence.mountPath }}
+          {{- end }}
+      {{- if .Values.engine.persistence.enabled }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "pdf-studio.fullname" . }}-data
+      {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pdf-studio.fullname" . }}-frontend
+  labels:
+    {{- include "pdf-studio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: frontend
+spec:
+  replicas: {{ .Values.frontend.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "pdf-studio.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: frontend
+  template:
+    metadata:
+      labels:
+        {{- include "pdf-studio.labels" . | nindent 8 }}
+        app.kubernetes.io/component: frontend
+    spec:
+      containers:
+        - name: frontend
+          image: "{{ .Values.frontend.image.repository }}:{{ .Values.frontend.image.tag }}"
+          imagePullPolicy: {{ .Values.frontend.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 80
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.frontend.resources | nindent 12 }}
