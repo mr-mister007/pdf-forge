@@ -1,58 +1,145 @@
-# PDF Studio
+# PDF Forge
 
-Self-hosted PDF editor built with **Quarkus + SAMBox (Apache-2.0)** and **React + TypeScript + Vite + Tailwind v4 + PDF.js (MIT)**.
+[![CI Verification](https://github.com/mr-mister007/pdf-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/mr-mister007/pdf-forge/actions/workflows/ci.yml)
+
+**Self-hosted, privacy-first PDF workspace and editor** built with **Quarkus + SAMBox (Apache-2.0)**, **React + TypeScript + Vite + Tailwind v4 + PDF.js (MIT)**, **PostgreSQL**, **Redis**, and **SeaweedFS**.
+
+Zero external cloud uploads — edit text in place, redact sensitive tokens, fill AcroForms, run Tesseract 5 OCR, organize pages, and convert HTML/Markdown/images to PDF on your own infrastructure.
+
+---
+
+## Screenshots
+
+### PDF Editor & Inline Text Editing (Dark Mode)
+![PDF Editor Dark Mode](docs/screenshots/editor-dark.png)
+
+### Tools & Convert Suite (Light Mode)
+![Tools and Convert Light Mode](docs/screenshots/tools-light.png)
+
+### HTML, Markdown & Text → PDF Creator
+![Workspace and Text to PDF Modal](docs/screenshots/workspace-convert-dark.png)
+
+---
+
+## Key Features
+
+- **In-Place Text Editing:** Extracts positioned text runs (`PDFTextStripper`) and rewrites PDF content streams directly via SAMBox with automatic overlay fallback and overflow/glyph warnings.
+- **True Glyph-Stripping Redaction:** Supports both interactive box redaction and **Search-and-Redact** (literal or regex across all pages) with optional metadata/XMP stripping.
+- **Annotations & Signing:** Add text boxes, highlights, freehand ink strokes, signature stamps, image overlays, watermarks, Bates/page numbering, and page cropping.
+- **Page Operations & Conversions:** Split page ranges, merge multiple documents, reorder/rotate/delete pages, convert PNG/JPEG batches to PDF, render HTML/Markdown/plain text to multi-page A4 PDFs, and export pages as PNG/JPEG ZIP archives.
+- **AcroForm Inspection & Filling:** Inspect interactive form fields, fill text/checkbox/choice values, and optionally flatten forms.
+- **Async OCR & Compression:** Run Tesseract 5 searchable OCR and image/stream Flate compression synchronously or via background worker jobs tracked with live polling (`GET /api/jobs/{jobId}`).
+- **Multi-User Persistence:** Stores document metadata, version history (with undo), and async jobs in **PostgreSQL**, caches hot state in **Redis**, stores PDF blobs in **SeaweedFS**, and isolates workspaces with `X-Workspace-User`.
+- **Modern Workspace UI:** Dark & Light themes, collapsible sidebar rail, PDF.js canvas viewer with thumbnail strip, zoom/rotation controls, and Vite chunk splitting (`pdfjs`, `icons`).
+
+---
 
 ## Architecture
 
-- **`pdf-engine/`** — Quarkus 4 REST API backed by `org.sejda:sambox:3.0.43` (Apache-2.0), Tesseract OCR, PostgreSQL (Panache ORM), SeaweedFS Filer (Apache-2.0 blob store), and Redis caching:
-  - Multi-user workspace isolation via `X-Workspace-User` header (`GET/POST /api/documents`, `GET /api/jobs`)
-  - Upload, inspect, versioned undo, download (`POST /api/documents`, `GET /api/documents/{id}/file`, `POST /api/documents/{id}/undo`)
-  - Extract positioned text runs (`GET /api/documents/{id}/pages/{page}/text-runs`)
-  - In-place content-stream text editing with overlay fallback & overflow warnings (`POST /api/documents/{id}/edit-text`)
-  - Insert text, highlight, draw, and stamp signatures/watermarks/Bates numbers (`add-text`, `annotate`, `sign`, `watermark`, `bates`)
-  - True glyph-stripping redaction & multi-page regex/literal search-and-redact (`POST /api/documents/{id}/redact`, `POST /api/documents/{id}/search-redact`)
-  - Split, Merge, Organize pages, Images → PDF, and HTML/Markdown/Text → PDF (`split`, `merge`, `organize`, `from-images`, `convert-to-pdf`)
-  - Synchronous & async background OCR (`POST /api/documents/{id}/ocr`, `POST /api/documents/{id}/jobs/ocr`) and Compression (`compress`, `jobs/compress`) tracked via `GET /api/jobs/{jobId}`
-  - AcroForm inspection, fill & flatten (`GET /api/documents/{id}/forms`, `POST /api/documents/{id}/forms/fill`) and Page-to-Image ZIP export (`GET /api/documents/{id}/export-images`)
-- **`frontend/`** — React + Vite + Tailwind v4 + PDF.js canvas viewer with dark mode, collapsible sidebar, inline text-run overlay editor, draw/highlight/redact/search-and-redact toolbar, page organizer, HTML/Markdown → PDF creator, and async background job progress polling.
-- **`docker-compose.yml`** — Full 5-container stack (`pdf-engine`, `frontend`, `postgres`, `redis`, `seaweedfs`).
-- **`helm/pdf-studio/`** — Kubernetes Helm v3 chart for `pdf-engine`, `frontend`, PVC, Services, and Ingress.
+| Component | Stack | Role |
+| :--- | :--- | :--- |
+| **Backend Engine** (`pdf-engine/`) | Quarkus 4, Java 25, SAMBox `3.0.43`, Tesseract 5 | REST API, PDF parsing/rewriting, OCR, async job execution |
+| **Frontend UI** (`frontend/`) | React 19, TypeScript, Vite 8, Tailwind v4, PDF.js | Canvas PDF viewer, inline text/redaction overlay, workspace UI |
+| **Metadata Store** (`postgres`) | PostgreSQL 17 | Panache JPA entities (`pdf_documents`, `pdf_versions`, `async_jobs`) |
+| **Blob Storage** (`seaweedfs`) | SeaweedFS Filer / S3 | Apache-2.0 distributed object storage for versioned PDF blobs |
+| **Cache** (`redis`) | Redis 7 | Job status and document metadata caching |
+| **Deployment** (`helm/pdf-studio/`) | Docker Compose & Kubernetes Helm v3 | 5-container local compose stack & production Helm chart |
+
+---
+
+## Quick Start (Docker Compose)
+
+Start the entire 5-container stack (`frontend`, `pdf-engine`, `postgres`, `redis`, `seaweedfs`):
+
+```bash
+docker compose up -d --build
+```
+
+- **Web UI:** `http://localhost:3000`
+- **API & Swagger UI:** `http://localhost:8085/q/swagger-ui` (override port with `PDF_ENGINE_PORT`)
+- **Health Check:** `http://localhost:8085/q/health`
+- **SeaweedFS Filer:** `http://localhost:8888`
+
+Environment variables wired in [docker-compose.yml](docker-compose.yml):
+- `POSTGRES_JDBC_URL` (`jdbc:postgresql://postgres:5432/pdfstudio`)
+- `POSTGRES_USER` / `POSTGRES_PASSWORD`
+- `REDIS_URL` (`redis://redis:6379`)
+- `PDFSTUDIO_BLOB_MODE` (`seaweed` in Compose, `local` default for dev/tests)
+- `SEAWEED_FILER_URL` (`http://seaweedfs:8888`)
+
+---
 
 ## Local Development
 
-### 1. Start Infrastructure (optional for local dev; H2 used in tests)
+### 1. Start Backing Services (optional — tests use H2 in-memory DB)
 ```bash
 docker compose up -d postgres redis seaweedfs
 ```
 
-### 2. Start the PDF Engine (Quarkus)
+### 2. Run the Backend (`pdf-engine`)
 ```bash
 cd pdf-engine
 ./mvnw quarkus:dev
 ```
-Runs on `http://localhost:8080` (Swagger UI at `/q/swagger-ui`, health at `/q/health`).
+Runs on `http://localhost:8080`.
 
-### 3. Start the Frontend (Vite)
+### 3. Run the Frontend (`frontend`)
 ```bash
 cd frontend
+npm ci
 npm run dev
 ```
 Runs on `http://localhost:5173` and proxies `/api/*` to `http://localhost:8080`.
 
-### 4. Run Tests & Production Builds
+---
+
+## Verification & CI Pipeline
+
+Every push and pull request to `main` is verified by [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+1. **Backend:** Installs Tesseract OCR and runs `./mvnw test -B` + `./mvnw package -DskipTests -B`.
+2. **Frontend:** Runs `oxlint` (`npm run lint`) and `tsc -b && vite build` (`npm run build`).
+3. **Containers & Helm:** Validates `docker compose config -q`, runs `helm lint` and `helm template` on [`helm/pdf-studio`](helm/pdf-studio), and executes `docker compose build`.
+
+Run the same checks locally:
+
 ```bash
 cd pdf-engine && ./mvnw test
 cd frontend && npm run lint && npm run build
+docker compose config -q
 ```
 
-## Docker Compose (Full Stack)
-```bash
-docker compose up -d --build
-```
-Frontend will be available at `http://localhost:3000` and the API at `http://localhost:8085` (override with `PDF_ENGINE_PORT`). Persistence uses PostgreSQL (`pdfstudio`), Redis, and SeaweedFS Filer (`http://seaweedfs:8888`).
+---
 
-## Kubernetes (Helm)
+## Kubernetes Deployment (Helm)
+
 ```bash
-helm upgrade --install pdf-studio ./helm/pdf-studio
+helm upgrade --install pdf-forge ./helm/pdf-studio
 ```
-See [helm/pdf-studio/values.yaml](helm/pdf-studio/values.yaml) to configure PostgreSQL, Redis, SeaweedFS, persistent volumes, and Ingress.
+
+Configure database credentials, Redis/SeaweedFS endpoints, persistent volumes, and Ingress in [`helm/pdf-studio/values.yaml`](helm/pdf-studio/values.yaml).
+
+---
+
+## API Overview
+
+| Endpoint | Description |
+| :--- | :--- |
+| `GET / POST /api/documents` | List or upload PDFs (scoped by `X-Workspace-User`) |
+| `GET / DELETE /api/documents/{id}` | Inspect metadata or delete a document |
+| `GET /api/documents/{id}/file` | Download current or versioned PDF binary |
+| `POST /api/documents/{id}/undo` | Revert document to previous version |
+| `GET /api/documents/{id}/pages/{page}/text-runs` | Extract positioned text runs for inline editing |
+| `POST /api/documents/{id}/edit-text` | In-place content-stream text replacement |
+| `POST /api/documents/{id}/add-text` | Insert new text onto a page |
+| `POST /api/documents/{id}/annotate` | Apply highlight and freehand ink annotations |
+| `POST /api/documents/{id}/sign` | Stamp signature or PNG/JPEG image overlay |
+| `POST /api/documents/{id}/redact` | True glyph-stripping box redaction |
+| `POST /api/documents/{id}/search-redact` | Multi-page literal/regex search-and-redact |
+| `POST /api/documents/{id}/split` & `/merge` & `/organize` | Split, merge, reorder, rotate, or delete pages |
+| `POST /api/documents/from-images` | Combine PNG/JPEG images into a PDF |
+| `POST /api/documents/convert-to-pdf` | Convert HTML, Markdown, or plain text to A4 PDF |
+| `POST /api/documents/{id}/ocr` & `/compress` | Run Tesseract OCR or stream/image compression |
+| `POST /api/documents/{id}/jobs/ocr` & `/jobs/compress` | Enqueue async background OCR / compression jobs |
+| `GET /api/jobs` & `/api/jobs/{jobId}` | List or poll async job status (`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`) |
+| `GET / POST /api/documents/{id}/forms` & `/forms/fill` | Inspect and fill/flatten AcroForm fields |
+| `GET /api/documents/{id}/export-images` | Export all pages as PNG/JPEG ZIP |
