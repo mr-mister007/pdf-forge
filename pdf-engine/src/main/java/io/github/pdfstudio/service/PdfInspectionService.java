@@ -2,16 +2,22 @@ package io.github.pdfstudio.service;
 
 import io.github.pdfstudio.model.PdfDtos.DocumentInfo;
 import io.github.pdfstudio.model.PdfDtos.FormFieldDto;
+import io.github.pdfstudio.model.PdfDtos.ImageObjectDto;
 import io.github.pdfstudio.model.PdfDtos.PageInfo;
 import io.github.pdfstudio.model.PdfDtos.TextRunDto;
 import io.github.pdfstudio.storage.DocumentStorageService.StoredMeta;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.sejda.io.SeekableSources;
+import org.sejda.sambox.cos.COSName;
 import org.sejda.sambox.input.PDFParser;
 import org.sejda.sambox.pdmodel.PDDocument;
 import org.sejda.sambox.pdmodel.PDPage;
+import org.sejda.sambox.pdmodel.PDResources;
 import org.sejda.sambox.pdmodel.common.PDRectangle;
+import org.sejda.sambox.pdmodel.encryption.InvalidPasswordException;
+import org.sejda.sambox.pdmodel.graphics.PDXObject;
 import org.sejda.sambox.pdmodel.graphics.color.PDColor;
+import org.sejda.sambox.pdmodel.graphics.image.PDImageXObject;
 import org.sejda.sambox.pdmodel.graphics.state.RenderingMode;
 import org.sejda.sambox.pdmodel.interactive.form.PDAcroForm;
 import org.sejda.sambox.pdmodel.interactive.form.PDChoice;
@@ -19,10 +25,16 @@ import org.sejda.sambox.pdmodel.interactive.form.PDField;
 import org.sejda.sambox.text.PDFTextStripper;
 import org.sejda.sambox.text.TextPosition;
 
+import javax.imageio.ImageIO;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -50,7 +62,19 @@ public class PdfInspectionService {
                     sizeBytes,
                     meta.version(),
                     meta.version() > 1,
-                    pages
+                    pages,
+                    doc.isEncrypted()
+            );
+        } catch (InvalidPasswordException e) {
+            return new DocumentInfo(
+                    meta.id(),
+                    meta.filename(),
+                    Math.max(1, meta.pageCount()),
+                    sizeBytes,
+                    meta.version(),
+                    meta.version() > 1,
+                    List.of(),
+                    true
             );
         }
     }
@@ -178,6 +202,88 @@ public class PdfInspectionService {
                 ));
             }
             return fields;
+        }
+    }
+
+    public List<ImageObjectDto> extractImages(Path pdfPath) throws IOException {
+        try (PDDocument doc = PDFParser.parse(SeekableSources.seekableSourceFrom(pdfPath))) {
+            List<ImageObjectDto> out = new ArrayList<>();
+            int pageCount = doc.getNumberOfPages();
+            for (int i = 0; i < pageCount; i++) {
+                PDPage page = doc.getPage(i);
+                PDResources res = page.getResources();
+                if (res == null) continue;
+                for (COSName name : res.getXObjectNames()) {
+                    try {
+                        PDXObject xobj = res.getXObject(name);
+                        if (xobj instanceof PDImageXObject img) {
+                            String preview = renderPreviewDataUrl(img);
+                            out.add(new ImageObjectDto(i + 1, name.getName(), img.getWidth(), img.getHeight(), preview));
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            return out;
+        }
+    }
+
+    public String extractText(Path pdfPath, String format) throws IOException {
+        boolean markdown = "markdown".equalsIgnoreCase(format) || "md".equalsIgnoreCase(format);
+        try (PDDocument doc = PDFParser.parse(SeekableSources.seekableSourceFrom(pdfPath))) {
+            if (!markdown) {
+                PDFTextStripper stripper = new PDFTextStripper();
+                stripper.setSortByPosition(true);
+                return stripper.getText(doc);
+            }
+            StringBuilder md = new StringBuilder();
+            int pageCount = doc.getNumberOfPages();
+            for (int pageNum = 1; pageNum <= pageCount; pageNum++) {
+                if (pageCount > 1) {
+                    if (!md.isEmpty()) md.append("\n---\n\n");
+                    md.append("<!-- Page ").append(pageNum).append(" -->\n\n");
+                }
+                List<TextRunDto> runs = extractTextRuns(pdfPath, pageNum);
+                float lastY = -1f;
+                for (TextRunDto run : runs) {
+                    if (lastY >= 0 && Math.abs(run.y() - lastY) > run.fontSizePt() * 1.8f) {
+                        md.append("\n");
+                    }
+                    String txt = run.text().trim();
+                    if (run.fontSizePt() >= 18f) {
+                        md.append("# ").append(txt).append("\n\n");
+                    } else if (run.fontSizePt() >= 14.5f) {
+                        md.append("## ").append(txt).append("\n\n");
+                    } else {
+                        md.append(txt).append("\n");
+                    }
+                    lastY = run.y();
+                }
+            }
+            return md.toString().trim() + "\n";
+        }
+    }
+
+    private static String renderPreviewDataUrl(PDImageXObject img) {
+        try {
+            BufferedImage bi = img.getImage();
+            if (bi == null) return "";
+            int maxDim = 220;
+            int w = bi.getWidth();
+            int h = bi.getHeight();
+            double scale = Math.min(1.0, (double) maxDim / Math.max(1, Math.max(w, h)));
+            int tw = Math.max(1, (int) Math.round(w * scale));
+            int th = Math.max(1, (int) Math.round(h * scale));
+            BufferedImage thumb = new BufferedImage(tw, th, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = thumb.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.drawImage(bi, 0, 0, tw, th, null);
+            g.dispose();
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            ImageIO.write(thumb, "png", baos);
+            return "data:image/png;base64," + Base64.getEncoder().encodeToString(baos.toByteArray());
+        } catch (Exception e) {
+            return "";
         }
     }
 

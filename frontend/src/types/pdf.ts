@@ -13,6 +13,7 @@ export interface DocumentInfo {
   version: number;
   canUndo: boolean;
   pages: PageInfo[];
+  encrypted?: boolean;
 }
 
 export interface TextRunDto {
@@ -108,6 +109,19 @@ export interface JobInfo {
   message: string | null;
   createdAt: string | null;
   completedAt: string | null;
+}
+
+export interface ImageObjectDto {
+  pageNumber: number;
+  resourceName: string;
+  widthPx: number;
+  heightPx: number;
+  previewDataUrl: string;
+}
+
+export interface ExtractedTextResponse {
+  format: string;
+  content: string;
 }
 
 export type EditorTool =

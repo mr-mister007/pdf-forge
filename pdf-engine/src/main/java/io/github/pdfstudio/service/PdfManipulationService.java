@@ -7,9 +7,12 @@ import io.github.pdfstudio.model.PdfDtos.ConvertToPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.CropRequest;
 import io.github.pdfstudio.model.PdfDtos.ImageStampRequest;
 import io.github.pdfstudio.model.PdfDtos.OrganizePageItem;
+import io.github.pdfstudio.model.PdfDtos.ProtectPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.RedactArea;
+import io.github.pdfstudio.model.PdfDtos.ReplaceImageRequest;
 import io.github.pdfstudio.model.PdfDtos.SearchRedactRequest;
 import io.github.pdfstudio.model.PdfDtos.TextEditOp;
+import io.github.pdfstudio.model.PdfDtos.UnlockPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.WatermarkRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.sejda.io.CountingWritableByteChannel;
@@ -22,6 +25,8 @@ import org.sejda.sambox.cos.COSFloat;
 import org.sejda.sambox.cos.COSName;
 import org.sejda.sambox.cos.COSNumber;
 import org.sejda.sambox.cos.COSString;
+import org.sejda.sambox.encryption.StandardSecurity;
+import org.sejda.sambox.encryption.StandardSecurityEncryption;
 import org.sejda.sambox.input.ContentStreamParser;
 import org.sejda.sambox.input.PDFParser;
 import org.sejda.sambox.output.ContentStreamWriter;
@@ -34,6 +39,8 @@ import org.sejda.sambox.pdmodel.PDPageContentStream.AppendMode;
 import org.sejda.sambox.pdmodel.PDResources;
 import org.sejda.sambox.pdmodel.common.PDRectangle;
 import org.sejda.sambox.pdmodel.common.PDStream;
+import org.sejda.sambox.pdmodel.encryption.AccessPermission;
+import org.sejda.sambox.pdmodel.encryption.InvalidPasswordException;
 import org.sejda.sambox.pdmodel.font.PDFont;
 import org.sejda.sambox.pdmodel.font.PDType0Font;
 import org.sejda.sambox.pdmodel.font.PDType1Font;
@@ -168,8 +175,9 @@ public class PdfManipulationService {
             PDPage page = doc.getPage(idx);
             PDRectangle box = page.getCropBox() != null ? page.getCropBox() : page.getMediaBox();
             float fontSize = req.fontSize() > 0 ? req.fontSize() : 14f;
-            PDType1Font font = resolveStandardFont(req.fontFamily());
+            PDFont font = loadMatchedUnicodeFont(doc, req.fontFamily(), new HashMap<>());
             Color color = parseColor(req.colorHex());
+            String safe = filterRenderableText(font, req.text());
 
             float pdfX = box.getLowerLeftX() + req.x();
             float pdfY = box.getUpperRightY() - req.y() - fontSize * 0.85f;
@@ -179,7 +187,7 @@ public class PdfManipulationService {
                 cs.setFont(font, fontSize);
                 cs.setNonStrokingColor(color);
                 cs.newLineAtOffset(pdfX, pdfY);
-                cs.showText(sanitizeSingleByte(req.text()));
+                cs.showText(safe);
                 cs.endText();
             }
             doc.writeTo(destPdf.toFile(), WriteOption.XREF_STREAM, WriteOption.COMPRESS_STREAMS);
@@ -848,6 +856,7 @@ public class PdfManipulationService {
                 : parseTextOrMarkdownToLines(req.content(), "markdown".equals(fmt));
 
         try (PDDocument doc = new PDDocument()) {
+            Map<String, PDFont> fontCache = new HashMap<>();
             float pageW = PDRectangle.A4.getWidth();
             float pageH = PDRectangle.A4.getHeight();
             float margin = 52f;
@@ -860,15 +869,16 @@ public class PdfManipulationService {
 
             try {
                 for (StyledLine sl : lines) {
-                    PDType1Font font = sl.bold()
-                            ? PDType1Font.HELVETICA_BOLD()
-                            : sl.mono()
-                            ? PDType1Font.COURIER()
-                            : PDType1Font.HELVETICA();
+                    String fontKey = sl.mono()
+                            ? "Courier"
+                            : sl.bold()
+                            ? "Helvetica-Bold"
+                            : "Helvetica";
+                    PDFont font = loadMatchedUnicodeFont(doc, fontKey, fontCache);
                     float fontSize = sl.fontSize();
                     float leading = fontSize * 1.45f;
 
-                    String clean = sanitizeSingleByte(sl.text());
+                    String clean = filterRenderableText(font, sl.text());
                     if (clean.isBlank()) {
                         y -= leading * 0.6f;
                         if (y < margin) {
@@ -904,6 +914,97 @@ public class PdfManipulationService {
             } finally {
                 cs.close();
             }
+            doc.writeTo(destPdf.toFile(), WriteOption.XREF_STREAM, WriteOption.COMPRESS_STREAMS);
+        }
+    }
+
+    /**
+     * Encrypts a PDF with AES-256 standard security and permission flags.
+     */
+    public void protectPdf(Path sourcePdf, ProtectPdfRequest req, Path destPdf) throws IOException {
+        if (req == null || ((req.userPassword() == null || req.userPassword().isEmpty())
+                && (req.ownerPassword() == null || req.ownerPassword().isEmpty()))) {
+            throw new IllegalArgumentException("Provide a user password or owner password");
+        }
+        String userPw = req.userPassword() != null ? req.userPassword() : "";
+        String ownerPw = (req.ownerPassword() != null && !req.ownerPassword().isEmpty())
+                ? req.ownerPassword()
+                : userPw;
+
+        AccessPermission perms = new AccessPermission();
+        perms.setCanPrint(req.allowPrint());
+        perms.setCanPrintFaithful(req.allowPrint());
+        perms.setCanExtractContent(req.allowCopy());
+        perms.setCanExtractForAccessibility(true);
+        perms.setCanModify(req.allowModify());
+        perms.setCanModifyAnnotations(req.allowModify());
+        perms.setCanFillInForm(req.allowModify());
+        perms.setCanAssembleDocument(req.allowModify());
+
+        StandardSecurity security = new StandardSecurity(
+                ownerPw,
+                userPw,
+                StandardSecurityEncryption.AES_256,
+                perms,
+                true
+        );
+
+        try (PDDocument doc = PDFParser.parse(SeekableSources.seekableSourceFrom(sourcePdf))) {
+            doc.writeTo(destPdf.toFile(), security, WriteOption.XREF_STREAM, WriteOption.COMPRESS_STREAMS);
+        } catch (InvalidPasswordException e) {
+            throw new IllegalArgumentException("Document is already password-protected; unlock it first.");
+        }
+    }
+
+    /**
+     * Removes password encryption from a PDF using the supplied user or owner password.
+     */
+    public void unlockPdf(Path sourcePdf, UnlockPdfRequest req, Path destPdf) throws IOException {
+        String password = (req != null && req.password() != null) ? req.password() : "";
+        try (PDDocument doc = PDFParser.parse(SeekableSources.seekableSourceFrom(sourcePdf), password)) {
+            doc.writeTo(destPdf.toFile(), WriteOption.XREF_STREAM, WriteOption.COMPRESS_STREAMS);
+        } catch (InvalidPasswordException e) {
+            throw new IllegalArgumentException("Incorrect PDF password");
+        }
+    }
+
+    /**
+     * Swaps an existing embedded PDImageXObject in a page's XObject resources while keeping layout bounds.
+     */
+    public void replaceImage(Path sourcePdf, ReplaceImageRequest req, Path destPdf) throws IOException {
+        if (req == null || req.resourceName() == null || req.resourceName().isBlank()
+                || req.dataUrl() == null || req.dataUrl().isBlank()) {
+            throw new IllegalArgumentException("resourceName and dataUrl are required");
+        }
+        byte[] imageBytes = decodeDataUrl(req.dataUrl());
+        String ext = req.dataUrl().contains("image/jpeg") || req.dataUrl().contains("image/jpg")
+                ? "replacement.jpg"
+                : "replacement.png";
+
+        try (PDDocument doc = PDFParser.parse(SeekableSources.seekableSourceFrom(sourcePdf))) {
+            int idx = req.pageNumber() - 1;
+            if (idx < 0 || idx >= doc.getNumberOfPages()) {
+                throw new IllegalArgumentException("Page out of range: " + req.pageNumber());
+            }
+            PDPage page = doc.getPage(idx);
+            PDResources resources = page.getResources();
+            COSName resKey = COSName.getPDFName(req.resourceName());
+            if (resources == null || !(resources.getXObject(resKey) instanceof PDImageXObject)) {
+                throw new IllegalArgumentException("Image resource not found on page " + req.pageNumber() + ": " + req.resourceName());
+            }
+
+            PDImageXObject replacement;
+            try {
+                replacement = PDImageXObject.createFromSeekableSource(
+                        SeekableSources.inMemorySeekableSourceFrom(imageBytes), ext);
+            } catch (Exception e) {
+                BufferedImage bi = ImageIO.read(new ByteArrayInputStream(imageBytes));
+                if (bi == null) {
+                    throw new IllegalArgumentException("Unsupported or corrupt image data");
+                }
+                replacement = LosslessFactory.createFromImage(bi);
+            }
+            resources.put(resKey, replacement);
             doc.writeTo(destPdf.toFile(), WriteOption.XREF_STREAM, WriteOption.COMPRESS_STREAMS);
         }
     }
@@ -969,7 +1070,7 @@ public class PdfManipulationService {
         return out;
     }
 
-    private static List<String> wrapText(String text, PDType1Font font, float fontSize, float maxWidth) throws IOException {
+    private static List<String> wrapText(String text, PDFont font, float fontSize, float maxWidth) throws IOException {
         List<String> lines = new ArrayList<>();
         String[] words = text.split("\\s+");
         StringBuilder current = new StringBuilder();
@@ -1343,32 +1444,40 @@ public class PdfManipulationService {
         List<String> candidates = new ArrayList<>();
         if (mono) {
             if (bold) {
-                candidates.add("/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf");
                 candidates.add("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation2/LiberationMono-Bold.ttf");
             } else {
-                candidates.add("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf");
                 candidates.add("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf");
             }
         } else if (serif) {
             if (bold) {
-                candidates.add("/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf");
                 candidates.add("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation2/LiberationSerif-Bold.ttf");
             } else {
-                candidates.add("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf");
                 candidates.add("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf");
             }
         } else {
             if (bold && italic) {
-                candidates.add("/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf");
                 candidates.add("/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation2/LiberationSans-BoldItalic.ttf");
             } else if (bold) {
-                candidates.add("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf");
                 candidates.add("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf");
             } else if (italic) {
                 candidates.add("/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation2/LiberationSans-Italic.ttf");
             } else {
-                candidates.add("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf");
                 candidates.add("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf");
+                candidates.add("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf");
             }
         }
 
@@ -1455,18 +1564,6 @@ public class PdfManipulationService {
         return new PDPage(dict);
     }
 
-    private static PDType1Font resolveStandardFont(String family) {
-        if (family == null) return PDType1Font.HELVETICA();
-        return switch (family.toLowerCase()) {
-            case "helvetica-bold" -> PDType1Font.HELVETICA_BOLD();
-            case "times", "times-roman" -> PDType1Font.TIMES_ROMAN();
-            case "times-bold" -> PDType1Font.TIMES_BOLD();
-            case "courier" -> PDType1Font.COURIER();
-            case "courier-bold" -> PDType1Font.COURIER_BOLD();
-            default -> PDType1Font.HELVETICA();
-        };
-    }
-
     private static Color parseColor(String hex) {
         if (hex == null || hex.isBlank()) return Color.BLACK;
         try {
@@ -1475,6 +1572,28 @@ public class PdfManipulationService {
         } catch (Exception e) {
             return Color.BLACK;
         }
+    }
+
+    private static String filterRenderableText(PDFont font, String text) {
+        if (text == null) return "";
+        if (font instanceof PDType0Font) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < text.length(); ) {
+                int cp = text.codePointAt(i);
+                i += Character.charCount(cp);
+                if (cp < 32) continue;
+                String ch = new String(Character.toChars(cp));
+                try {
+                    font.getStringWidth(ch);
+                    sb.append(ch);
+                    continue;
+                } catch (Exception ignored) {
+                }
+                if (cp == 0x2022) sb.append('*');
+            }
+            return sb.toString();
+        }
+        return sanitizeSingleByte(text);
     }
 
     private static String sanitizeSingleByte(String text) {

@@ -21,8 +21,21 @@ public final class PdfDtos {
             long sizeBytes,
             int version,
             boolean canUndo,
-            List<PageInfo> pages
-    ) {}
+            List<PageInfo> pages,
+            boolean encrypted
+    ) {
+        public DocumentInfo(
+                String id,
+                String filename,
+                int pageCount,
+                long sizeBytes,
+                int version,
+                boolean canUndo,
+                List<PageInfo> pages
+        ) {
+            this(id, filename, pageCount, sizeBytes, version, canUndo, pages, false);
+        }
+    }
 
     public record TextRunDto(
             String id,
@@ -213,5 +226,36 @@ public final class PdfDtos {
             String message,
             String createdAt,
             String completedAt
+    ) {}
+
+    public record ProtectPdfRequest(
+            String userPassword,
+            String ownerPassword,
+            boolean allowPrint,
+            boolean allowCopy,
+            boolean allowModify
+    ) {}
+
+    public record UnlockPdfRequest(
+            String password
+    ) {}
+
+    public record ImageObjectDto(
+            int pageNumber,
+            String resourceName,
+            int widthPx,
+            int heightPx,
+            String previewDataUrl
+    ) {}
+
+    public record ReplaceImageRequest(
+            int pageNumber,
+            String resourceName,
+            String dataUrl
+    ) {}
+
+    public record ExtractedTextResponse(
+            String format,
+            String content
     ) {}
 }

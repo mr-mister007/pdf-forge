@@ -10,14 +10,17 @@ import {
   Check,
   CheckCircle2,
   Code2,
+  Copy,
   Download,
   ExternalLink,
   FileImage,
   FileSpreadsheet,
   FileText,
   Hash,
+  Image as ImageIcon,
   Layers,
   Loader2,
+  Lock,
   Minimize2,
   Moon,
   Plus,
@@ -26,10 +29,12 @@ import {
   ScanText,
   Scissors,
   Search,
+  Shield,
   Stamp,
   Sun,
   Trash2,
   Undo2,
+  Unlock,
   UploadCloud,
   X,
 } from 'lucide-react';
@@ -37,12 +42,17 @@ import { PdfViewer } from './components/PdfViewer';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import { SignatureModal } from './components/SignatureModal';
 import { PageThumbCanvas, ThumbnailSidebar } from './components/ThumbnailSidebar';
-import { usePdfEngine } from './hooks/usePdfEngine';
+import {
+  getActiveWorkspace,
+  setActiveWorkspace,
+  usePdfEngine,
+} from './hooks/usePdfEngine';
 import type {
   AnnotationItem,
   DocumentInfo,
   EditorTool,
   FormFieldDto,
+  ImageObjectDto,
   JobInfo,
   OrganizePageItem,
   RedactArea,
@@ -122,13 +132,57 @@ export function App() {
   const [convertFilename, setConvertFilename] = useState('document.pdf');
   const [convertFormat, setConvertFormat] = useState<'html' | 'markdown' | 'text'>('markdown');
   const [convertContent, setConvertContent] = useState('# Project Summary\n\nGenerated directly inside PDF Studio.');
+
+  const [workspaceUser, setWorkspaceUser] = useState<string>(() => getActiveWorkspace());
+  const [secUserPw, setSecUserPw] = useState('');
+  const [secOwnerPw, setSecOwnerPw] = useState('');
+  const [secAllowPrint, setSecAllowPrint] = useState(true);
+  const [secAllowCopy, setSecAllowCopy] = useState(true);
+  const [secAllowModify, setSecAllowModify] = useState(false);
+  const [unlockPw, setUnlockPw] = useState('');
+
+  const [embeddedImagesState, setEmbeddedImagesState] = useState<{
+    docKey: string;
+    images: ImageObjectDto[];
+  }>({ docKey: '', images: [] });
+  const [swapTarget, setSwapTarget] = useState<{ pageNumber: number; resourceName: string } | null>(null);
+  const replaceImageInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [extractedFormat, setExtractedFormat] = useState<'text' | 'markdown'>('markdown');
+  const [extractedResult, setExtractedResult] = useState<{
+    docKey: string;
+    content: string;
+  } | null>(null);
+
   const [notice, setNotice] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
 
   const activeDocId = activeDoc?.id;
   const activeDocVersion = activeDoc?.version;
   const activeDocPageCount = activeDoc?.pageCount;
-  const { listDocuments, fetchPdfBytes, getTextRuns, getFormFields, undo, getJob } = engine;
+  const activeDocEncrypted = activeDoc?.encrypted;
+  const currentDocKey =
+    activeDocId && activeDocVersion !== undefined ? `${activeDocId}:${activeDocVersion}` : '';
+  const embeddedImages =
+    section === 'tools' &&
+    currentDocKey &&
+    !activeDocEncrypted &&
+    embeddedImagesState.docKey === currentDocKey
+      ? embeddedImagesState.images
+      : [];
+  const extractedContent =
+    currentDocKey && extractedResult && extractedResult.docKey === currentDocKey
+      ? extractedResult.content
+      : null;
+  const {
+    listDocuments,
+    fetchPdfBytes,
+    getTextRuns,
+    getFormFields,
+    undo,
+    getJob,
+    listEmbeddedImages,
+  } = engine;
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -196,7 +250,12 @@ export function App() {
 
   // Load PDF.js document whenever activeDoc id or version changes
   useEffect(() => {
-    if (!activeDocId || activeDocVersion === undefined || activeDocPageCount === undefined) {
+    if (
+      !activeDocId ||
+      activeDocVersion === undefined ||
+      activeDocPageCount === undefined ||
+      activeDocEncrypted
+    ) {
       return;
     }
     let cancelled = false;
@@ -241,7 +300,27 @@ export function App() {
       cancelled = true;
       void loadingTask?.destroy();
     };
-  }, [activeDocId, activeDocVersion, activeDocPageCount, fetchPdfBytes]);
+  }, [activeDocId, activeDocVersion, activeDocPageCount, activeDocEncrypted, fetchPdfBytes]);
+
+  // Load embedded images when opening Tools & Convert
+  useEffect(() => {
+    if (section !== 'tools' || !activeDocId || activeDocVersion === undefined || activeDocEncrypted) {
+      return;
+    }
+    const key = `${activeDocId}:${activeDocVersion}`;
+    let cancelled = false;
+    (async () => {
+      try {
+        const imgs = await listEmbeddedImages(activeDocId);
+        if (!cancelled) setEmbeddedImagesState({ docKey: key, images: imgs });
+      } catch {
+        if (!cancelled) setEmbeddedImagesState({ docKey: key, images: [] });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [section, activeDocId, activeDocVersion, activeDocEncrypted, listEmbeddedImages]);
 
   // Load text runs when in edit-text mode
   useEffect(() => {
@@ -621,6 +700,80 @@ export function App() {
     await refreshDocList();
   };
 
+  const handleChangeWorkspaceUser = (next: string) => {
+    setWorkspaceUser(next);
+    setActiveWorkspace(next);
+    setActiveDoc(null);
+    setPdfProxy(null);
+    setSection('workspace');
+    void refreshDocList();
+  };
+
+  const handleProtectPdf = async () => {
+    if (!activeDoc || (!secUserPw && !secOwnerPw)) return;
+    const updated = await engine.protectPdf(activeDoc.id, {
+      userPassword: secUserPw,
+      ownerPassword: secOwnerPw || secUserPw,
+      allowPrint: secAllowPrint,
+      allowCopy: secAllowCopy,
+      allowModify: secAllowModify,
+    });
+    setActiveDoc(updated);
+    setSecUserPw('');
+    setSecOwnerPw('');
+    setNotice('Applied AES-256 password encryption');
+    await refreshDocList();
+  };
+
+  const handleUnlockPdf = async () => {
+    if (!activeDoc || !unlockPw) return;
+    const updated = await engine.unlockPdf(activeDoc.id, unlockPw);
+    setActiveDoc(updated);
+    setUnlockPw('');
+    setNotice('Removed password protection');
+    await refreshDocList();
+  };
+
+  const handlePickReplacementImage = (file?: File) => {
+    if (!file || !activeDoc || !swapTarget) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = String(reader.result || '');
+      if (!dataUrl.startsWith('data:image/')) return;
+      const updated = await engine.replaceEmbeddedImage(
+        activeDoc.id,
+        swapTarget.pageNumber,
+        swapTarget.resourceName,
+        dataUrl
+      );
+      setActiveDoc(updated);
+      setSwapTarget(null);
+      setNotice(`Replaced image ${swapTarget.resourceName} on page ${swapTarget.pageNumber}`);
+      await refreshDocList();
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleExtractText = async (fmt: 'text' | 'markdown' = extractedFormat) => {
+    if (!activeDoc) return;
+    const key = `${activeDoc.id}:${activeDoc.version}`;
+    const res = await engine.extractText(activeDoc.id, fmt);
+    setExtractedResult({ docKey: key, content: res.content });
+    setNotice(`Extracted ${fmt === 'markdown' ? 'Markdown' : 'plain text'} from ${activeDoc.filename}`);
+  };
+
+  const handleDownloadExtractedText = () => {
+    if (!activeDoc || extractedContent === null) return;
+    const ext = extractedFormat === 'markdown' ? '.md' : '.txt';
+    const blob = new Blob([extractedContent], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = activeDoc.filename.replace(/\.pdf$/i, '') + ext;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const filteredDocs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return documents;
@@ -676,6 +829,16 @@ export function App() {
           e.target.value = '';
         }}
       />
+      <input
+        ref={replaceImageInputRef}
+        type="file"
+        accept="image/png,image/jpeg"
+        className="hidden"
+        onChange={(e) => {
+          handlePickReplacementImage(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
 
       <Sidebar
         activeSection={section}
@@ -688,6 +851,8 @@ export function App() {
         onToggleDarkMode={() => setDarkMode((d) => !d)}
         collapsed={sidebarCollapsed}
         onToggleCollapsed={() => setSidebarCollapsed((c) => !c)}
+        workspaceUser={workspaceUser}
+        onChangeWorkspaceUser={handleChangeWorkspaceUser}
       />
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -752,7 +917,7 @@ export function App() {
                   <span className="hidden sm:inline">Merge</span>
                 </button>
                 <a
-                  href={`/api/documents/${activeDoc.id}/file?v=${activeDoc.version}`}
+                  href={`/api/documents/${activeDoc.id}/file?v=${activeDoc.version}&workspace=${encodeURIComponent(workspaceUser || 'default')}`}
                   download={activeDoc.filename}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition"
                 >
@@ -832,7 +997,7 @@ export function App() {
         {section === 'editor' && activeDoc ? (
           <div className="flex-1 flex min-h-0 overflow-hidden">
             <ThumbnailSidebar
-              pdfProxy={pdfProxy}
+              pdfProxy={activeDoc.encrypted ? null : pdfProxy}
               pageCount={activeDoc.pageCount}
               currentPage={currentPage}
               selectedPages={selectedPages}
@@ -845,9 +1010,13 @@ export function App() {
               onExtractSelected={() => void handleSplit()}
             />
             <PdfViewer
-              pdfProxy={pdfProxy}
-              previewLoading={previewLoading}
-              previewError={previewError}
+              pdfProxy={activeDoc.encrypted ? null : pdfProxy}
+              previewLoading={activeDoc.encrypted ? false : previewLoading}
+              previewError={
+                activeDoc.encrypted
+                  ? 'PDF is password-protected (AES-256). Unlock it under Tools & Convert → PDF Security to preview or edit.'
+                  : previewError
+              }
               pageNumber={currentPage}
               pageCount={activeDoc.pageCount}
               scale={scale}
@@ -996,11 +1165,11 @@ export function App() {
                           transform: item.rotateDelta ? `rotate(${item.rotateDelta}deg)` : undefined,
                         }}
                       >
-                        {pdfProxy ? (
+                        {!activeDoc.encrypted && pdfProxy ? (
                           <PageThumbCanvas pdfProxy={pdfProxy} pageNumber={item.pageNumber} scale={0.28} />
                         ) : (
                           <div className="h-32 flex items-center justify-center text-[11px] text-neutral-400">
-                            Loading...
+                            {activeDoc.encrypted ? 'Locked' : 'Loading...'}
                           </div>
                         )}
                       </div>
@@ -1368,7 +1537,7 @@ export function App() {
                     <option value={300}>300 DPI</option>
                   </select>
                   <a
-                    href={`/api/documents/${activeDoc.id}/export-images?format=${exportFormat}&dpi=${exportDpi}`}
+                    href={`/api/documents/${activeDoc.id}/export-images?format=${exportFormat}&dpi=${exportDpi}&workspace=${encodeURIComponent(workspaceUser || 'default')}`}
                     download
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950"
                   >
@@ -1398,6 +1567,233 @@ export function App() {
                   <Code2 className="w-3.5 h-3.5" />
                   Create PDF from Text
                 </button>
+              </div>
+
+              {/* PDF Security (AES-256 Encryption & Unlock) */}
+              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
+                    <Shield className="w-4 h-4 text-neutral-400" />
+                    PDF Security (AES-256)
+                  </h2>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                      activeDoc.encrypted
+                        ? 'bg-amber-500/15 text-amber-500'
+                        : 'bg-emerald-500/15 text-emerald-500'
+                    }`}
+                  >
+                    {activeDoc.encrypted ? 'Locked' : 'Unlocked'}
+                  </span>
+                </div>
+                {activeDoc.encrypted ? (
+                  <div className="space-y-3">
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                      Enter the user or owner password to remove encryption and re-enable editing &amp; preview.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="password"
+                        value={unlockPw}
+                        onChange={(e) => setUnlockPw(e.target.value)}
+                        placeholder="Document password"
+                        className="flex-1 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={engine.busy || !unlockPw}
+                        onClick={() => void handleUnlockPdf()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                      >
+                        <Unlock className="w-3.5 h-3.5" />
+                        Unlock
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                      Encrypt with AES-256 standard security and restrict printing, copying, or editing.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="password"
+                        value={secUserPw}
+                        onChange={(e) => setSecUserPw(e.target.value)}
+                        placeholder="User open password"
+                        className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                      />
+                      <input
+                        type="password"
+                        value={secOwnerPw}
+                        onChange={(e) => setSecOwnerPw(e.target.value)}
+                        placeholder="Owner password (optional)"
+                        className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-600 dark:text-neutral-300">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={secAllowPrint}
+                          onChange={(e) => setSecAllowPrint(e.target.checked)}
+                        />
+                        Allow Print
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={secAllowCopy}
+                          onChange={(e) => setSecAllowCopy(e.target.checked)}
+                        />
+                        Allow Copy
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={secAllowModify}
+                          onChange={(e) => setSecAllowModify(e.target.checked)}
+                        />
+                        Allow Edit
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={engine.busy || (!secUserPw && !secOwnerPw)}
+                      onClick={() => void handleProtectPdf()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      Protect PDF
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* PDF -> Text / Markdown Export */}
+              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                    Extract Text &amp; Markdown
+                  </h2>
+                  <FileText className="w-4 h-4 text-neutral-400" />
+                </div>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  Extract clean UTF-8 text or structured Markdown headings from {activeDoc.filename}.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={extractedFormat}
+                    onChange={(e) => setExtractedFormat(e.target.value as 'text' | 'markdown')}
+                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                  >
+                    <option value="markdown">Markdown (.md)</option>
+                    <option value="text">Plain Text (.txt)</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={engine.busy || activeDoc.encrypted}
+                    onClick={() => void handleExtractText(extractedFormat)}
+                    className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                  >
+                    Extract Text
+                  </button>
+                  {extractedContent !== null && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(extractedContent);
+                          setNotice('Copied extracted text to clipboard');
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDownloadExtractedText}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Save
+                      </button>
+                    </>
+                  )}
+                </div>
+                {extractedContent !== null && (
+                  <pre className="max-h-36 overflow-y-auto rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 p-3 text-[11px] font-mono text-neutral-700 dark:text-neutral-300 whitespace-pre-wrap">
+                    {extractedContent}
+                  </pre>
+                )}
+              </div>
+
+              {/* Embedded Images Inspector & Replace */}
+              <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <ImageIcon className="w-4 h-4 text-neutral-400" />
+                    <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                      Embedded Images ({embeddedImages.length})
+                    </h2>
+                  </div>
+                  <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                    Swap any embedded XObject image in-place while preserving page layout
+                  </span>
+                </div>
+                {embeddedImages.length === 0 ? (
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    {activeDoc.encrypted
+                      ? 'Unlock this PDF to inspect embedded images.'
+                      : 'No embedded raster images found in this document.'}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {embeddedImages.map((img) => (
+                      <div
+                        key={`${img.pageNumber}-${img.resourceName}`}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {img.previewDataUrl ? (
+                            <img
+                              src={img.previewDataUrl}
+                              alt={img.resourceName}
+                              className="w-11 h-11 rounded-lg object-cover border border-neutral-200 dark:border-neutral-700 shrink-0 bg-white"
+                            />
+                          ) : (
+                            <div className="w-11 h-11 rounded-lg bg-neutral-200 dark:bg-neutral-800 flex items-center justify-center shrink-0">
+                              <ImageIcon className="w-4 h-4 text-neutral-400" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-neutral-900 dark:text-white truncate">
+                              Page {img.pageNumber} · {img.resourceName}
+                            </div>
+                            <div className="text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
+                              {img.widthPx}×{img.heightPx}px
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={engine.busy}
+                          onClick={() => {
+                            setSwapTarget({
+                              pageNumber: img.pageNumber,
+                              resourceName: img.resourceName,
+                            });
+                            replaceImageInputRef.current?.click();
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#16181D] hover:bg-neutral-100 dark:hover:bg-neutral-800 text-[11px] font-medium text-neutral-800 dark:text-neutral-200 shrink-0 disabled:opacity-40"
+                        >
+                          Replace
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           </main>
@@ -1501,10 +1897,16 @@ export function App() {
                                   <span className="text-sm font-semibold truncate">
                                     {doc.filename}
                                   </span>
+                                  {doc.encrypted && (
+                                    <Lock
+                                      className="w-3.5 h-3.5 text-amber-500 shrink-0"
+                                      aria-label="Password protected"
+                                    />
+                                  )}
                                 </div>
                                 <div className="flex items-center gap-1 shrink-0">
                                   <a
-                                    href={`/api/documents/${doc.id}/file?v=${doc.version}`}
+                                    href={`/api/documents/${doc.id}/file?v=${doc.version}&workspace=${encodeURIComponent(workspaceUser || 'default')}`}
                                     download={doc.filename}
                                     onClick={(e) => e.stopPropagation()}
                                     title="Download PDF"

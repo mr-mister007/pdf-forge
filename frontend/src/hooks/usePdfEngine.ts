@@ -3,7 +3,9 @@ import type {
   AnnotationItem,
   DocumentInfo,
   EditTextResponse,
+  ExtractedTextResponse,
   FormFieldDto,
+  ImageObjectDto,
   JobInfo,
   OcrResponse,
   OrganizePageItem,
@@ -15,6 +17,31 @@ import type {
 } from '../types/pdf';
 
 const API_BASE = '/api/documents';
+const WORKSPACE_STORAGE_KEY = 'pdfstudio-workspace';
+
+export function getActiveWorkspace(): string {
+  try {
+    return (localStorage.getItem(WORKSPACE_STORAGE_KEY) || 'default').trim() || 'default';
+  } catch {
+    return 'default';
+  }
+}
+
+export function setActiveWorkspace(workspace: string): string {
+  const clean = workspace.trim() || 'default';
+  try {
+    localStorage.setItem(WORKSPACE_STORAGE_KEY, clean);
+  } catch {
+    // Ignore storage errors
+  }
+  return clean;
+}
+
+function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  headers.set('X-Workspace-User', getActiveWorkspace());
+  return fetch(input, { ...init, headers });
+}
 
 async function parseJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -50,7 +77,7 @@ export function usePdfEngine() {
   }, []);
 
   const listDocuments = useCallback(
-    () => run(async () => parseJson<DocumentInfo[]>(await fetch(API_BASE))),
+    () => run(async () => parseJson<DocumentInfo[]>(await apiFetch(API_BASE))),
     [run]
   );
 
@@ -60,14 +87,14 @@ export function usePdfEngine() {
         const form = new FormData();
         form.append('file', file);
         return parseJson<DocumentInfo>(
-          await fetch(API_BASE, { method: 'POST', body: form })
+          await apiFetch(API_BASE, { method: 'POST', body: form })
         );
       }),
     [run]
   );
 
   const fetchPdfBytes = useCallback(async (id: string, version: number): Promise<ArrayBuffer> => {
-    const res = await fetch(`${API_BASE}/${id}/file?v=${version}`, {
+    const res = await apiFetch(`${API_BASE}/${id}/file?v=${version}`, {
       cache: 'no-store',
     });
     if (!res.ok) {
@@ -79,14 +106,14 @@ export function usePdfEngine() {
   const getTextRuns = useCallback(
     (id: string, pageNumber: number) =>
       run(async () =>
-        parseJson<TextRunDto[]>(await fetch(`${API_BASE}/${id}/pages/${pageNumber}/text-runs`))
+        parseJson<TextRunDto[]>(await apiFetch(`${API_BASE}/${id}/pages/${pageNumber}/text-runs`))
       ),
     [run]
   );
 
   const getFormFields = useCallback(
     (id: string) =>
-      run(async () => parseJson<FormFieldDto[]>(await fetch(`${API_BASE}/${id}/forms`))),
+      run(async () => parseJson<FormFieldDto[]>(await apiFetch(`${API_BASE}/${id}/forms`))),
     [run]
   );
 
@@ -94,7 +121,7 @@ export function usePdfEngine() {
     (id: string, values: Record<string, string>, flatten: boolean) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/${id}/forms/fill`, {
+          await apiFetch(`${API_BASE}/${id}/forms/fill`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ values, flatten }),
@@ -119,7 +146,7 @@ export function usePdfEngine() {
     ) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/${id}/add-text`, {
+          await apiFetch(`${API_BASE}/${id}/add-text`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -133,7 +160,7 @@ export function usePdfEngine() {
     (id: string, edits: TextEditOp[]) =>
       run(async () =>
         parseJson<EditTextResponse>(
-          await fetch(`${API_BASE}/${id}/edit-text`, {
+          await apiFetch(`${API_BASE}/${id}/edit-text`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ edits }),
@@ -157,7 +184,7 @@ export function usePdfEngine() {
     ) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/${id}/add-image`, {
+          await apiFetch(`${API_BASE}/${id}/add-image`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -171,7 +198,7 @@ export function usePdfEngine() {
     (id: string, annotations: AnnotationItem[]) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/${id}/annotate`, {
+          await apiFetch(`${API_BASE}/${id}/annotate`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ annotations }),
@@ -185,7 +212,7 @@ export function usePdfEngine() {
     (id: string, areas: RedactArea[], stripMetadata: boolean) =>
       run(async () =>
         parseJson<RedactResponse>(
-          await fetch(`${API_BASE}/${id}/redact`, {
+          await apiFetch(`${API_BASE}/${id}/redact`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ areas, stripMetadata }),
@@ -199,7 +226,7 @@ export function usePdfEngine() {
     (id: string, payload: { ranges?: string; pages?: number[] }) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/${id}/split`, {
+          await apiFetch(`${API_BASE}/${id}/split`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -213,7 +240,7 @@ export function usePdfEngine() {
     (documentIds: string[], filename = 'merged.pdf') =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/merge`, {
+          await apiFetch(`${API_BASE}/merge`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ documentIds, filename }),
@@ -227,7 +254,7 @@ export function usePdfEngine() {
     (id: string) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/${id}/compress`, { method: 'POST' })
+          await apiFetch(`${API_BASE}/${id}/compress`, { method: 'POST' })
         )
       ),
     [run]
@@ -237,7 +264,7 @@ export function usePdfEngine() {
     (id: string, language = 'eng', pages?: number[]) =>
       run(async () =>
         parseJson<OcrResponse>(
-          await fetch(`${API_BASE}/${id}/ocr`, {
+          await apiFetch(`${API_BASE}/${id}/ocr`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ language, pages: pages ?? null }),
@@ -251,7 +278,7 @@ export function usePdfEngine() {
     (id: string) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/${id}/undo`, { method: 'POST' })
+          await apiFetch(`${API_BASE}/${id}/undo`, { method: 'POST' })
         )
       ),
     [run]
@@ -260,7 +287,7 @@ export function usePdfEngine() {
   const deleteDocument = useCallback(
     (id: string) =>
       run(async () => {
-        const res = await fetch(`${API_BASE}/${id}`, { method: 'DELETE' });
+        const res = await apiFetch(`${API_BASE}/${id}`, { method: 'DELETE' });
         if (!res.ok) throw new Error(`Failed to delete document (${res.status})`);
       }),
     [run]
@@ -270,7 +297,7 @@ export function usePdfEngine() {
     (id: string, pages: OrganizePageItem[]) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/${id}/organize`, {
+          await apiFetch(`${API_BASE}/${id}/organize`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ pages }),
@@ -294,7 +321,7 @@ export function usePdfEngine() {
     ) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/${id}/watermark`, {
+          await apiFetch(`${API_BASE}/${id}/watermark`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -319,7 +346,7 @@ export function usePdfEngine() {
     ) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/${id}/bates`, {
+          await apiFetch(`${API_BASE}/${id}/bates`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -343,7 +370,7 @@ export function usePdfEngine() {
     ) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/${id}/crop`, {
+          await apiFetch(`${API_BASE}/${id}/crop`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -357,7 +384,7 @@ export function usePdfEngine() {
     (filename: string, images: string[]) =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/from-images`, {
+          await apiFetch(`${API_BASE}/from-images`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ filename, images }),
@@ -379,7 +406,7 @@ export function usePdfEngine() {
     ) =>
       run(async () =>
         parseJson<SearchRedactResponse>(
-          await fetch(`${API_BASE}/${id}/search-redact`, {
+          await apiFetch(`${API_BASE}/${id}/search-redact`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -393,7 +420,7 @@ export function usePdfEngine() {
     (filename: string, content: string, format: 'html' | 'markdown' | 'text') =>
       run(async () =>
         parseJson<DocumentInfo>(
-          await fetch(`${API_BASE}/convert-to-pdf`, {
+          await apiFetch(`${API_BASE}/convert-to-pdf`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ filename, content, format }),
@@ -407,7 +434,7 @@ export function usePdfEngine() {
     (id: string, language = 'eng') =>
       run(async () =>
         parseJson<JobInfo>(
-          await fetch(`${API_BASE}/${id}/jobs/ocr`, {
+          await apiFetch(`${API_BASE}/${id}/jobs/ocr`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ language }),
@@ -420,14 +447,81 @@ export function usePdfEngine() {
   const enqueueCompressJob = useCallback(
     (id: string) =>
       run(async () =>
-        parseJson<JobInfo>(await fetch(`${API_BASE}/${id}/jobs/compress`, { method: 'POST' }))
+        parseJson<JobInfo>(await apiFetch(`${API_BASE}/${id}/jobs/compress`, { method: 'POST' }))
       ),
     [run]
   );
 
   const getJob = useCallback(async (jobId: string): Promise<JobInfo> => {
-    return parseJson<JobInfo>(await fetch(`/api/jobs/${jobId}`));
+    return parseJson<JobInfo>(await apiFetch(`/api/jobs/${jobId}`));
   }, []);
+
+  const protectPdf = useCallback(
+    (
+      id: string,
+      payload: {
+        userPassword: string;
+        ownerPassword: string;
+        allowPrint: boolean;
+        allowCopy: boolean;
+        allowModify: boolean;
+      }
+    ) =>
+      run(async () =>
+        parseJson<DocumentInfo>(
+          await apiFetch(`${API_BASE}/${id}/protect`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+        )
+      ),
+    [run]
+  );
+
+  const unlockPdf = useCallback(
+    (id: string, password: string) =>
+      run(async () =>
+        parseJson<DocumentInfo>(
+          await apiFetch(`${API_BASE}/${id}/unlock`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password }),
+          })
+        )
+      ),
+    [run]
+  );
+
+  const listEmbeddedImages = useCallback(
+    (id: string) =>
+      run(async () => parseJson<ImageObjectDto[]>(await apiFetch(`${API_BASE}/${id}/images`))),
+    [run]
+  );
+
+  const replaceEmbeddedImage = useCallback(
+    (id: string, pageNumber: number, resourceName: string, dataUrl: string) =>
+      run(async () =>
+        parseJson<DocumentInfo>(
+          await apiFetch(`${API_BASE}/${id}/replace-image`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pageNumber, resourceName, dataUrl }),
+          })
+        )
+      ),
+    [run]
+  );
+
+  const extractText = useCallback(
+    (id: string, format: 'text' | 'markdown' = 'text') =>
+      run(async () =>
+        parseJson<ExtractedTextResponse>(
+          await apiFetch(`${API_BASE}/${id}/extract-text?format=${encodeURIComponent(format)}`)
+        )
+      ),
+    [run]
+  );
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -463,6 +557,11 @@ export function usePdfEngine() {
       enqueueOcrJob,
       enqueueCompressJob,
       getJob,
+      protectPdf,
+      unlockPdf,
+      listEmbeddedImages,
+      replaceEmbeddedImage,
+      extractText,
     }),
     [
       busy,
@@ -495,6 +594,11 @@ export function usePdfEngine() {
       enqueueOcrJob,
       enqueueCompressJob,
       getJob,
+      protectPdf,
+      unlockPdf,
+      listEmbeddedImages,
+      replaceEmbeddedImage,
+      extractText,
     ]
   );
 }

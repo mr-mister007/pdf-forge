@@ -25,9 +25,13 @@ import java.util.UUID;
 @ApplicationScoped
 public class DocumentStorageService {
 
-    public record StoredMeta(String id, String filename, int version, String ownerId) {
+    public record StoredMeta(String id, String filename, int version, String ownerId, int pageCount) {
         public StoredMeta(String id, String filename, int version) {
-            this(id, filename, version, "default");
+            this(id, filename, version, "default", 1);
+        }
+
+        public StoredMeta(String id, String filename, int version, String ownerId) {
+            this(id, filename, version, ownerId, 1);
         }
     }
 
@@ -82,7 +86,8 @@ public class DocumentStorageService {
         writeLocalCache(key, updatedPdf);
 
         long size = Files.size(updatedPdf);
-        int pageCount = countPages(updatedPdf);
+        int detectedPages = countPages(updatedPdf);
+        int pageCount = detectedPages > 0 ? detectedPages : Math.max(1, doc.pageCount);
         Instant now = Instant.now();
 
         PdfVersionEntity ver = new PdfVersionEntity();
@@ -138,17 +143,31 @@ public class DocumentStorageService {
 
     @Transactional
     public StoredMeta getMeta(String id, String ownerId) {
-        PdfDocumentEntity doc = PdfDocumentEntity.findByIdAndOwner(validateUuid(id), normalizeOwner(ownerId));
-        if (doc == null) {
-            throw new IllegalArgumentException("Document not found: " + id);
-        }
-        return toMeta(doc);
+        return toMeta(requireOwnedEntity(id, ownerId));
     }
 
     @Transactional
     public Path getCurrentPdfPath(String id) throws IOException {
         PdfDocumentEntity doc = requireEntity(id);
         return getPdfPathByKey(storageKey(doc.id, doc.currentVersion));
+    }
+
+    @Transactional
+    public Path getCurrentPdfPath(String id, String ownerId) throws IOException {
+        PdfDocumentEntity doc = requireOwnedEntity(id, ownerId);
+        return getPdfPathByKey(storageKey(doc.id, doc.currentVersion));
+    }
+
+    @Transactional
+    public StoredMeta undo(String id, String ownerId) throws IOException {
+        requireOwnedEntity(id, ownerId);
+        return undo(id);
+    }
+
+    @Transactional
+    public void delete(String id, String ownerId) throws IOException {
+        requireOwnedEntity(id, ownerId);
+        delete(id);
     }
 
     public Path getPdfPath(String id, int version) throws IOException {
@@ -194,7 +213,8 @@ public class DocumentStorageService {
         writeLocalCache(key, sourcePdf);
 
         long size = Files.size(sourcePdf);
-        int pageCount = countPages(sourcePdf);
+        int detectedPages = countPages(sourcePdf);
+        int pageCount = detectedPages > 0 ? detectedPages : 1;
         Instant now = Instant.now();
 
         PdfDocumentEntity doc = new PdfDocumentEntity();
@@ -284,7 +304,8 @@ public class DocumentStorageService {
                 doc.filename = filename;
                 doc.ownerId = "default";
                 doc.currentVersion = version;
-                doc.pageCount = countPages(currentPdf);
+                int migratedPages = countPages(currentPdf);
+                doc.pageCount = migratedPages > 0 ? migratedPages : 1;
                 doc.sizeBytes = Files.size(currentPdf);
                 doc.createdAt = now;
                 doc.updatedAt = now;
@@ -312,7 +333,7 @@ public class DocumentStorageService {
         try (PDDocument parsed = PDFParser.parse(SeekableSources.seekableSourceFrom(pdf))) {
             return parsed.getNumberOfPages();
         } catch (Exception e) {
-            return 1;
+            return -1;
         }
     }
 
@@ -324,8 +345,18 @@ public class DocumentStorageService {
         return doc;
     }
 
+    private static PdfDocumentEntity requireOwnedEntity(String id, String ownerId) {
+        String validId = validateUuid(id);
+        String normalized = normalizeOwner(ownerId);
+        PdfDocumentEntity doc = PdfDocumentEntity.findByIdAndOwner(validId, normalized);
+        if (doc == null) {
+            throw new IllegalArgumentException("Document not found: " + id);
+        }
+        return doc;
+    }
+
     private static StoredMeta toMeta(PdfDocumentEntity doc) {
-        return new StoredMeta(doc.id, doc.filename, doc.currentVersion, doc.ownerId);
+        return new StoredMeta(doc.id, doc.filename, doc.currentVersion, doc.ownerId, doc.pageCount);
     }
 
     private static String storageKey(String id, int version) {

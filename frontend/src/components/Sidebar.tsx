@@ -3,6 +3,7 @@ import {
   FileText,
   FolderKanban,
   LayoutGrid,
+  Lock,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -11,6 +12,7 @@ import {
   Scissors,
   Sparkles,
   Sun,
+  UserCheck,
 } from 'lucide-react';
 import type { DocumentInfo } from '../types/pdf';
 import { BrandLogo } from './BrandLogo';
@@ -28,6 +30,8 @@ interface SidebarProps {
   onToggleDarkMode: () => void;
   collapsed: boolean;
   onToggleCollapsed: () => void;
+  workspaceUser: string;
+  onChangeWorkspaceUser: (workspace: string) => void;
 }
 
 export function Sidebar({
@@ -41,6 +45,8 @@ export function Sidebar({
   onToggleDarkMode,
   collapsed,
   onToggleCollapsed,
+  workspaceUser,
+  onChangeWorkspaceUser,
 }: SidebarProps) {
   const navItems: {
     id: NavSection;
@@ -197,7 +203,8 @@ export function Sidebar({
                       {!collapsed && <span className="truncate">{doc.filename}</span>}
                     </span>
                     {!collapsed && (
-                      <span className="text-[10px] font-mono text-neutral-400 dark:text-neutral-500 ml-2 shrink-0">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-mono text-neutral-400 dark:text-neutral-500 ml-2 shrink-0">
+                        {doc.encrypted && <Lock className="w-2.5 h-2.5 text-amber-500" />}
                         {doc.pageCount}p
                       </span>
                     )}
@@ -214,6 +221,23 @@ export function Sidebar({
           collapsed ? 'p-3' : 'p-4'
         } border-t border-neutral-100 dark:border-neutral-800/80 space-y-3`}
       >
+        {!collapsed && (
+          <div className="space-y-1">
+            <label className="text-[10px] font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500 flex items-center gap-1 px-1">
+              <UserCheck className="w-3 h-3" />
+              Workspace
+            </label>
+            <input
+              type="text"
+              value={workspaceUser}
+              onChange={(e) => onChangeWorkspaceUser(e.target.value)}
+              placeholder="default"
+              aria-label="Workspace user"
+              className="w-full rounded-xl bg-neutral-100 dark:bg-[#0F1115] border border-neutral-200/70 dark:border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-800 dark:text-neutral-200 outline-none focus:border-neutral-400 dark:focus:border-neutral-600"
+            />
+          </div>
+        )}
+
         {collapsed ? (
           <button
             type="button"

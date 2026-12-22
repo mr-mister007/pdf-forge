@@ -9,6 +9,8 @@ import io.github.pdfstudio.model.PdfDtos.CropRequest;
 import io.github.pdfstudio.model.PdfDtos.DocumentInfo;
 import io.github.pdfstudio.model.PdfDtos.EditTextRequest;
 import io.github.pdfstudio.model.PdfDtos.EditTextResponse;
+import io.github.pdfstudio.model.PdfDtos.ExtractedTextResponse;
+import io.github.pdfstudio.model.PdfDtos.ImageObjectDto;
 import io.github.pdfstudio.model.PdfDtos.ImageStampRequest;
 import io.github.pdfstudio.model.PdfDtos.ImagesToPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.JobInfo;
@@ -17,14 +19,17 @@ import io.github.pdfstudio.model.PdfDtos.OcrRequest;
 import io.github.pdfstudio.model.PdfDtos.OcrResponse;
 import io.github.pdfstudio.model.PdfDtos.OrganizePageItem;
 import io.github.pdfstudio.model.PdfDtos.OrganizeRequest;
+import io.github.pdfstudio.model.PdfDtos.ProtectPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.RedactArea;
 import io.github.pdfstudio.model.PdfDtos.RedactRequest;
 import io.github.pdfstudio.model.PdfDtos.RedactResponse;
+import io.github.pdfstudio.model.PdfDtos.ReplaceImageRequest;
 import io.github.pdfstudio.model.PdfDtos.SearchRedactRequest;
 import io.github.pdfstudio.model.PdfDtos.SearchRedactResponse;
 import io.github.pdfstudio.model.PdfDtos.SplitRequest;
 import io.github.pdfstudio.model.PdfDtos.TextEditOp;
 import io.github.pdfstudio.model.PdfDtos.TextRunDto;
+import io.github.pdfstudio.model.PdfDtos.UnlockPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.WatermarkRequest;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.common.mapper.TypeRef;
@@ -47,6 +52,7 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.Base64;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
@@ -560,13 +566,21 @@ class DocumentResourceTest {
                 .then().statusCode(201)
                 .extract().as(DocumentInfo.class);
 
-        // Workspace isolation check: bob should not see alice's document
+        // Workspace isolation check: bob should not see or access alice's document
         List<DocumentInfo> bobDocs = given()
                 .header("X-Workspace-User", "bob")
                 .when().get("/api/documents")
                 .then().statusCode(200)
                 .extract().as(new TypeRef<>() {});
         assertTrue(bobDocs.stream().noneMatch(d -> d.id().equals(uploaded.id())));
+        given()
+                .header("X-Workspace-User", "bob")
+                .when().get("/api/documents/{id}", uploaded.id())
+                .then().statusCode(404);
+        given()
+                .header("X-Workspace-User", "bob")
+                .when().get("/api/documents/{id}/file", uploaded.id())
+                .then().statusCode(404);
 
         // Search-and-redact via regex across all pages
         SearchRedactResponse sres = given()
@@ -580,6 +594,7 @@ class DocumentResourceTest {
         assertTrue(sres.metadataStripped());
 
         byte[] redactedBytes = given()
+                .header("X-Workspace-User", "alice")
                 .when().get("/api/documents/{id}/file", uploaded.id())
                 .then().statusCode(200)
                 .extract().asByteArray();
@@ -631,5 +646,99 @@ class DocumentResourceTest {
             Thread.sleep(100);
         }
         assertEquals("SUCCEEDED", finalJob.status(), "Job failed: " + finalJob.message());
+    }
+
+    @Test
+    void testProtectUnlockImageReplaceUnicodeAndExtractText() throws Exception {
+        // 1. Unicode Markdown -> PDF + Markdown text extraction
+        DocumentInfo unicodeDoc = given()
+                .contentType(ContentType.JSON)
+                .body(new ConvertToPdfRequest(
+                        "unicode-summary.pdf",
+                        "# Invoice Summary\n\nTotal amount: ₹500 & €45 — Paid ✓",
+                        "markdown"
+                ))
+                .when().post("/api/documents/convert-to-pdf")
+                .then().statusCode(201)
+                .extract().as(DocumentInfo.class);
+        assertFalse(unicodeDoc.encrypted());
+
+        ExtractedTextResponse extractedMd = given()
+                .queryParam("format", "markdown")
+                .when().get("/api/documents/{id}/extract-text", unicodeDoc.id())
+                .then().statusCode(200)
+                .extract().as(ExtractedTextResponse.class);
+        assertTrue(extractedMd.content().contains("# Invoice Summary"));
+        assertTrue(extractedMd.content().contains("₹500"));
+        assertTrue(extractedMd.content().contains("€45"));
+        assertTrue(extractedMd.content().contains("Paid"));
+
+        // 2. Password-protect with AES-256 -> encrypted=true -> wrong unlock fails -> valid unlock succeeds
+        DocumentInfo encrypted = given()
+                .contentType(ContentType.JSON)
+                .body(new ProtectPdfRequest("user123", "owner456", true, false, false))
+                .when().post("/api/documents/{id}/protect", unicodeDoc.id())
+                .then().statusCode(200)
+                .extract().as(DocumentInfo.class);
+        assertTrue(encrypted.encrypted());
+        assertEquals(2, encrypted.version());
+
+        given()
+                .contentType(ContentType.JSON)
+                .body(new UnlockPdfRequest("wrong-password"))
+                .when().post("/api/documents/{id}/unlock", unicodeDoc.id())
+                .then().statusCode(400);
+
+        DocumentInfo unlocked = given()
+                .contentType(ContentType.JSON)
+                .body(new UnlockPdfRequest("user123"))
+                .when().post("/api/documents/{id}/unlock", unicodeDoc.id())
+                .then().statusCode(200)
+                .extract().as(DocumentInfo.class);
+        assertFalse(unlocked.encrypted());
+        assertEquals(3, unlocked.version());
+
+        // 3. Embedded image inspection & in-place image replacement
+        BufferedImage imgA = new BufferedImage(80, 40, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream pngA = new ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(imgA, "png", pngA);
+        String urlA = "data:image/png;base64," + Base64.getEncoder().encodeToString(pngA.toByteArray());
+
+        DocumentInfo imgDoc = given()
+                .contentType(ContentType.JSON)
+                .body(new ImagesToPdfRequest("img-doc.pdf", List.of(urlA)))
+                .when().post("/api/documents/from-images")
+                .then().statusCode(201)
+                .extract().as(DocumentInfo.class);
+
+        List<ImageObjectDto> imgs = given()
+                .when().get("/api/documents/{id}/images", imgDoc.id())
+                .then().statusCode(200)
+                .extract().as(new TypeRef<>() {});
+        assertEquals(1, imgs.size());
+        assertEquals(80, imgs.get(0).widthPx());
+        assertEquals(40, imgs.get(0).heightPx());
+        assertTrue(imgs.get(0).previewDataUrl().startsWith("data:image/png;base64,"));
+
+        BufferedImage imgB = new BufferedImage(120, 60, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream pngB = new ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(imgB, "png", pngB);
+        String urlB = "data:image/png;base64," + Base64.getEncoder().encodeToString(pngB.toByteArray());
+
+        DocumentInfo replaced = given()
+                .contentType(ContentType.JSON)
+                .body(new ReplaceImageRequest(imgs.get(0).pageNumber(), imgs.get(0).resourceName(), urlB))
+                .when().post("/api/documents/{id}/replace-image", imgDoc.id())
+                .then().statusCode(200)
+                .extract().as(DocumentInfo.class);
+        assertEquals(2, replaced.version());
+
+        List<ImageObjectDto> afterSwap = given()
+                .when().get("/api/documents/{id}/images", imgDoc.id())
+                .then().statusCode(200)
+                .extract().as(new TypeRef<>() {});
+        assertEquals(1, afterSwap.size());
+        assertEquals(120, afterSwap.get(0).widthPx());
+        assertEquals(60, afterSwap.get(0).heightPx());
     }
 }

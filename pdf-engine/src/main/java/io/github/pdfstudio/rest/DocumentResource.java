@@ -8,8 +8,10 @@ import io.github.pdfstudio.model.PdfDtos.CropRequest;
 import io.github.pdfstudio.model.PdfDtos.DocumentInfo;
 import io.github.pdfstudio.model.PdfDtos.EditTextRequest;
 import io.github.pdfstudio.model.PdfDtos.EditTextResponse;
+import io.github.pdfstudio.model.PdfDtos.ExtractedTextResponse;
 import io.github.pdfstudio.model.PdfDtos.FillFormRequest;
 import io.github.pdfstudio.model.PdfDtos.FormFieldDto;
+import io.github.pdfstudio.model.PdfDtos.ImageObjectDto;
 import io.github.pdfstudio.model.PdfDtos.ImageStampRequest;
 import io.github.pdfstudio.model.PdfDtos.ImagesToPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.JobInfo;
@@ -17,12 +19,15 @@ import io.github.pdfstudio.model.PdfDtos.MergeRequest;
 import io.github.pdfstudio.model.PdfDtos.OcrRequest;
 import io.github.pdfstudio.model.PdfDtos.OcrResponse;
 import io.github.pdfstudio.model.PdfDtos.OrganizeRequest;
+import io.github.pdfstudio.model.PdfDtos.ProtectPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.RedactRequest;
 import io.github.pdfstudio.model.PdfDtos.RedactResponse;
+import io.github.pdfstudio.model.PdfDtos.ReplaceImageRequest;
 import io.github.pdfstudio.model.PdfDtos.SearchRedactRequest;
 import io.github.pdfstudio.model.PdfDtos.SearchRedactResponse;
 import io.github.pdfstudio.model.PdfDtos.SplitRequest;
 import io.github.pdfstudio.model.PdfDtos.TextRunDto;
+import io.github.pdfstudio.model.PdfDtos.UnlockPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.WatermarkRequest;
 import io.github.pdfstudio.service.AsyncJobService;
 import io.github.pdfstudio.service.PdfInspectionService;
@@ -112,17 +117,25 @@ public class DocumentResource {
 
     @GET
     @Path("/{id}")
-    public DocumentInfo get(@PathParam("id") String id) throws IOException {
-        StoredMeta meta = storage.getMeta(id);
-        return inspection.inspect(meta, storage.getCurrentPdfPath(id));
+    public DocumentInfo get(
+            @PathParam("id") String id,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        StoredMeta meta = storage.getMeta(id, ownerId);
+        return inspection.inspect(meta, storage.getCurrentPdfPath(id, ownerId));
     }
 
     @GET
     @Path("/{id}/file")
     @Produces("application/pdf")
-    public Response download(@PathParam("id") String id) throws IOException {
-        StoredMeta meta = storage.getMeta(id);
-        java.nio.file.Path pdfPath = storage.getCurrentPdfPath(id);
+    public Response download(
+            @PathParam("id") String id,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String headerOwner,
+            @QueryParam("workspace") @DefaultValue("default") String queryWorkspace
+    ) throws IOException {
+        String ownerId = effectiveOwner(headerOwner, queryWorkspace);
+        StoredMeta meta = storage.getMeta(id, ownerId);
+        java.nio.file.Path pdfPath = storage.getCurrentPdfPath(id, ownerId);
         return Response.ok(Files.readAllBytes(pdfPath), "application/pdf")
                 .header("Content-Disposition", "inline; filename=\"" + meta.filename() + "\"")
                 .header("Cache-Control", "no-store")
@@ -131,15 +144,21 @@ public class DocumentResource {
 
     @DELETE
     @Path("/{id}")
-    public Response delete(@PathParam("id") String id) throws IOException {
-        storage.delete(id);
+    public Response delete(
+            @PathParam("id") String id,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        storage.delete(id, ownerId);
         return Response.noContent().build();
     }
 
     @POST
     @Path("/{id}/undo")
-    public DocumentInfo undo(@PathParam("id") String id) throws IOException {
-        StoredMeta updated = storage.undo(id);
+    public DocumentInfo undo(
+            @PathParam("id") String id,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        StoredMeta updated = storage.undo(id, ownerId);
         return inspection.inspect(updated, storage.getPdfPath(id, updated.version()));
     }
 
@@ -204,14 +223,18 @@ public class DocumentResource {
     @POST
     @Path("/{id}/split")
     @Consumes(MediaType.APPLICATION_JSON)
-    public Response split(@PathParam("id") String id, SplitRequest request) throws IOException {
-        StoredMeta srcMeta = storage.getMeta(id);
-        java.nio.file.Path src = storage.getCurrentPdfPath(id);
+    public Response split(
+            @PathParam("id") String id,
+            SplitRequest request,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        StoredMeta srcMeta = storage.getMeta(id, ownerId);
+        java.nio.file.Path src = storage.getCurrentPdfPath(id, ownerId);
         java.nio.file.Path tmp = storage.createTempPdfPath("split");
         try {
             manipulation.split(src, request.ranges(), request.pages(), tmp);
             String outName = srcMeta.filename().replaceFirst("(?i)\\.pdf$", "") + "-split.pdf";
-            StoredMeta created = storage.createFromPath(outName, tmp);
+            StoredMeta created = storage.createFromPath(outName, tmp, ownerId);
             DocumentInfo info = inspection.inspect(created, storage.getCurrentPdfPath(created.id()));
             return Response.status(Response.Status.CREATED).entity(info).build();
         } finally {
@@ -222,20 +245,23 @@ public class DocumentResource {
     @POST
     @Path("/merge")
     @Consumes(MediaType.APPLICATION_JSON)
-    public Response merge(MergeRequest request) throws IOException {
+    public Response merge(
+            MergeRequest request,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
         if (request == null || request.documentIds() == null || request.documentIds().size() < 2) {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity("{\"error\":\"Provide at least 2 documentIds to merge\"}").build();
         }
         List<java.nio.file.Path> sources = new ArrayList<>();
         for (String docId : request.documentIds()) {
-            sources.add(storage.getCurrentPdfPath(docId));
+            sources.add(storage.getCurrentPdfPath(docId, ownerId));
         }
         java.nio.file.Path tmp = storage.createTempPdfPath("merge");
         try {
             manipulation.merge(sources, tmp);
             String name = (request.filename() == null || request.filename().isBlank()) ? "merged.pdf" : request.filename();
-            StoredMeta created = storage.createFromPath(name, tmp);
+            StoredMeta created = storage.createFromPath(name, tmp, ownerId);
             DocumentInfo info = inspection.inspect(created, storage.getCurrentPdfPath(created.id()));
             return Response.status(Response.Status.CREATED).entity(info).build();
         } finally {
@@ -392,10 +418,13 @@ public class DocumentResource {
     public Response exportImages(
             @PathParam("id") String id,
             @QueryParam("format") @DefaultValue("png") String format,
-            @QueryParam("dpi") @DefaultValue("150") float dpi
+            @QueryParam("dpi") @DefaultValue("150") float dpi,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String headerOwner,
+            @QueryParam("workspace") @DefaultValue("default") String queryWorkspace
     ) throws IOException {
-        StoredMeta meta = storage.getMeta(id);
-        java.nio.file.Path src = storage.getCurrentPdfPath(id);
+        String ownerId = effectiveOwner(headerOwner, queryWorkspace);
+        StoredMeta meta = storage.getMeta(id, ownerId);
+        java.nio.file.Path src = storage.getCurrentPdfPath(id, ownerId);
         byte[] zipBytes = manipulation.exportImagesZip(src, format, dpi);
         String zipName = meta.filename().replaceFirst("(?i)\\.pdf$", "") + "-pages.zip";
         return Response.ok(zipBytes, "application/zip")
@@ -406,7 +435,10 @@ public class DocumentResource {
     @POST
     @Path("/from-images")
     @Consumes(MediaType.APPLICATION_JSON)
-    public Response fromImages(ImagesToPdfRequest request) throws IOException {
+    public Response fromImages(
+            ImagesToPdfRequest request,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
         if (request == null || request.images() == null || request.images().isEmpty()) {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity("{\"error\":\"Provide at least 1 image\"}").build();
@@ -417,7 +449,7 @@ public class DocumentResource {
             String name = (request.filename() == null || request.filename().isBlank())
                     ? "images-combined.pdf"
                     : request.filename();
-            StoredMeta created = storage.createFromPath(name, tmp);
+            StoredMeta created = storage.createFromPath(name, tmp, ownerId);
             DocumentInfo info = inspection.inspect(created, storage.getCurrentPdfPath(created.id()));
             return Response.status(Response.Status.CREATED).entity(info).build();
         } finally {
@@ -495,5 +527,94 @@ public class DocumentResource {
     ) {
         JobInfo job = asyncJobService.submitCompressJob(id, ownerId);
         return Response.accepted(job).build();
+    }
+
+    @POST
+    @Path("/{id}/protect")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public DocumentInfo protect(
+            @PathParam("id") String id,
+            ProtectPdfRequest request,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        java.nio.file.Path src = storage.getCurrentPdfPath(id, ownerId);
+        java.nio.file.Path tmp = storage.createTempPdfPath("protect");
+        try {
+            manipulation.protectPdf(src, request, tmp);
+            StoredMeta updated = storage.commitNewVersion(id, tmp, "protect");
+            return inspection.inspect(updated, storage.getPdfPath(id, updated.version()));
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    @POST
+    @Path("/{id}/unlock")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public DocumentInfo unlock(
+            @PathParam("id") String id,
+            UnlockPdfRequest request,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        java.nio.file.Path src = storage.getCurrentPdfPath(id, ownerId);
+        java.nio.file.Path tmp = storage.createTempPdfPath("unlock");
+        try {
+            manipulation.unlockPdf(src, request, tmp);
+            StoredMeta updated = storage.commitNewVersion(id, tmp, "unlock");
+            return inspection.inspect(updated, storage.getPdfPath(id, updated.version()));
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    @GET
+    @Path("/{id}/images")
+    public List<ImageObjectDto> listImages(
+            @PathParam("id") String id,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        return inspection.extractImages(storage.getCurrentPdfPath(id, ownerId));
+    }
+
+    @POST
+    @Path("/{id}/replace-image")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public DocumentInfo replaceImage(
+            @PathParam("id") String id,
+            ReplaceImageRequest request,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        java.nio.file.Path src = storage.getCurrentPdfPath(id, ownerId);
+        java.nio.file.Path tmp = storage.createTempPdfPath("repimg");
+        try {
+            manipulation.replaceImage(src, request, tmp);
+            StoredMeta updated = storage.commitNewVersion(id, tmp, "replace-image");
+            return inspection.inspect(updated, storage.getPdfPath(id, updated.version()));
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    @GET
+    @Path("/{id}/extract-text")
+    public ExtractedTextResponse extractText(
+            @PathParam("id") String id,
+            @QueryParam("format") @DefaultValue("text") String format,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String headerOwner,
+            @QueryParam("workspace") @DefaultValue("default") String queryWorkspace
+    ) throws IOException {
+        String ownerId = effectiveOwner(headerOwner, queryWorkspace);
+        String content = inspection.extractText(storage.getCurrentPdfPath(id, ownerId), format);
+        return new ExtractedTextResponse(format, content);
+    }
+
+    private static String effectiveOwner(String headerOwner, String queryWorkspace) {
+        if (headerOwner != null && !headerOwner.isBlank() && !"default".equals(headerOwner)) {
+            return headerOwner.trim();
+        }
+        if (queryWorkspace != null && !queryWorkspace.isBlank()) {
+            return queryWorkspace.trim();
+        }
+        return "default";
     }
 }

@@ -23,13 +23,15 @@ Zero external cloud uploads — edit text in place, redact sensitive tokens, fil
 
 ## Key Features
 
-- **In-Place Text Editing:** Extracts positioned text runs (`PDFTextStripper`) and rewrites PDF content streams directly via SAMBox with automatic overlay fallback and overflow/glyph warnings.
+- **In-Place Text Editing & Unicode Fonts:** Extracts positioned text runs (`PDFTextStripper`), rewrites PDF content streams via SAMBox with automatic overlay fallback and overflow warnings, and embeds Liberation/DejaVu Unicode TTF subset fonts (`PDType0Font`).
 - **True Glyph-Stripping Redaction:** Supports both interactive box redaction and **Search-and-Redact** (literal or regex across all pages) with optional metadata/XMP stripping.
+- **PDF Security (AES-256):** Password-protect PDFs with user/owner passwords and granular permission flags (print, copy, modify), or unlock encrypted PDFs back into the workspace.
+- **Embedded Image Inspector & Swap:** Inspect raster `PDImageXObject` assets inside any PDF with live thumbnails and swap images in-place while keeping layout bounds intact.
 - **Annotations & Signing:** Add text boxes, highlights, freehand ink strokes, signature stamps, image overlays, watermarks, Bates/page numbering, and page cropping.
-- **Page Operations & Conversions:** Split page ranges, merge multiple documents, reorder/rotate/delete pages, convert PNG/JPEG batches to PDF, render HTML/Markdown/plain text to multi-page A4 PDFs, and export pages as PNG/JPEG ZIP archives.
+- **Page Operations & Conversions:** Split page ranges, merge multiple documents, reorder/rotate/delete pages, convert PNG/JPEG batches to PDF, render HTML/Markdown/plain text to multi-page A4 PDFs, extract UTF-8 text or Markdown (`PDF → Text / MD`), and export pages as PNG/JPEG ZIP archives.
 - **AcroForm Inspection & Filling:** Inspect interactive form fields, fill text/checkbox/choice values, and optionally flatten forms.
-- **Async OCR & Compression:** Run Tesseract 5 searchable OCR and image/stream Flate compression synchronously or via background worker jobs tracked with live polling (`GET /api/jobs/{jobId}`).
-- **Multi-User Persistence:** Stores document metadata, version history (with undo), and async jobs in **PostgreSQL**, caches hot state in **Redis**, stores PDF blobs in **SeaweedFS**, and isolates workspaces with `X-Workspace-User`.
+- **Async OCR & Compression:** Run Tesseract 5 searchable OCR (with 240 DPI contrast-normalized grayscale preprocessing) and image/stream Flate compression synchronously or via background worker jobs tracked with live polling (`GET /api/jobs/{jobId}`).
+- **Multi-User Persistence:** Stores document metadata, version history (with undo), and async jobs in **PostgreSQL**, caches hot state in **Redis**, stores PDF blobs in **SeaweedFS**, and isolates workspaces via the UI workspace switcher (`X-Workspace-User`).
 - **Modern Workspace UI:** Dark & Light themes, collapsible sidebar rail, PDF.js canvas viewer with thumbnail strip, zoom/rotation controls, and Vite chunk splitting (`pdfjs`, `icons`).
 
 ---
@@ -142,4 +144,12 @@ Configure database credentials, Redis/SeaweedFS endpoints, persistent volumes, a
 | `POST /api/documents/{id}/jobs/ocr` & `/jobs/compress` | Enqueue async background OCR / compression jobs |
 | `GET /api/jobs` & `/api/jobs/{jobId}` | List or poll async job status (`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`) |
 | `GET / POST /api/documents/{id}/forms` & `/forms/fill` | Inspect and fill/flatten AcroForm fields |
+| `POST /api/documents/{id}/protect` & `/unlock` | Encrypt PDF with AES-256 permissions or unlock with password |
+| `GET /api/documents/{id}/images` & `POST /replace-image` | Inspect embedded raster images and swap in-place |
+| `GET /api/documents/{id}/extract-text` | Extract plain text or Markdown headings/paragraphs (`?format=text\|markdown`) |
 | `GET /api/documents/{id}/export-images` | Export all pages as PNG/JPEG ZIP |
+
+## License
+
+- Engine, Helm chart, and Docker orchestration: **Apache-2.0** ([`LICENSE`](LICENSE))
+- Frontend web workspace: **MIT** ([`frontend/LICENSE`](frontend/LICENSE))

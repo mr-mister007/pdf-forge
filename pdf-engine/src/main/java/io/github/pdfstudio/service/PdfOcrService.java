@@ -31,7 +31,7 @@ public class PdfOcrService {
 
     public record OcrResult(int pagesProcessed, int wordsRecognized) {}
 
-    private static final float OCR_DPI = 200f;
+    private static final float OCR_DPI = 240f;
 
     @ConfigProperty(name = "pdfstudio.tesseract.cmd", defaultValue = "tesseract")
     String tesseractCmd;
@@ -54,7 +54,8 @@ public class PdfOcrService {
 
                 PDPage page = doc.getPage(pageIdx);
                 PDRectangle box = page.getCropBox() != null ? page.getCropBox() : page.getMediaBox();
-                BufferedImage img = renderer.renderImageWithDPI(pageIdx, OCR_DPI, ImageType.RGB);
+                BufferedImage rawImg = renderer.renderImageWithDPI(pageIdx, OCR_DPI, ImageType.GRAY);
+                BufferedImage img = preprocessForOcr(rawImg);
 
                 Path tempImg = Files.createTempFile("pdfstudio-ocr-", ".png");
                 try {
@@ -158,6 +159,32 @@ public class PdfOcrService {
         } catch (Exception e) {
             return fallback;
         }
+    }
+
+    private static BufferedImage preprocessForOcr(BufferedImage src) {
+        int w = src.getWidth();
+        int h = src.getHeight();
+        int minLuma = 255;
+        int maxLuma = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int v = src.getRaster().getSample(x, y, 0);
+                if (v < minLuma) minLuma = v;
+                if (v > maxLuma) maxLuma = v;
+            }
+        }
+        int range = Math.max(1, maxLuma - minLuma);
+        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_BYTE_GRAY);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int v = src.getRaster().getSample(x, y, 0);
+                int stretched = range >= 32 ? ((v - minLuma) * 255) / range : v;
+                // Gentle light-background lift while preserving crisp dark glyph edges
+                int clean = stretched > 210 ? 255 : stretched;
+                out.getRaster().setSample(x, y, 0, clean);
+            }
+        }
+        return out;
     }
 
     private static String stripUnsupportedAscii(String text) {
