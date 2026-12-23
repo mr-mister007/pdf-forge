@@ -258,4 +258,60 @@ public final class PdfDtos {
             String format,
             String content
     ) {}
+
+    public record CertifyPdfRequest(
+            String p12Base64,
+            String password,
+            String signerName,
+            String reason,
+            String location
+    ) {}
+
+    public record DigitalSignatureInfo(
+            String fieldName,
+            String signerName,
+            String reason,
+            String location,
+            String signDate,
+            boolean integrityVerified,
+            boolean selfSigned
+    ) {}
+
+    public record DiffLineDto(
+            String type,
+            String text
+    ) {}
+
+    public record PageDiffDto(
+            int pageNumber,
+            double changedPercent,
+            List<DiffLineDto> lines,
+            String diffPreviewDataUrl
+    ) {}
+
+    public record DocumentDiffResponse(
+            int leftVersion,
+            int rightVersion,
+            int totalPages,
+            List<PageDiffDto> pages
+    ) {}
+
+    public record PipelineStepRequest(
+            String type,
+            String text,
+            String query,
+            Boolean regex,
+            String language,
+            String prefix,
+            String userPassword
+    ) {}
+
+    public record PipelineRequest(
+            List<PipelineStepRequest> steps
+    ) {}
+
+    public record PipelineResponse(
+            DocumentInfo document,
+            List<String> executedSteps
+    ) {}
 }

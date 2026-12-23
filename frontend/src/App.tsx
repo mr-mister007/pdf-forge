@@ -16,6 +16,7 @@ import {
   FileImage,
   FileSpreadsheet,
   FileText,
+  GitCompareArrows,
   Hash,
   Image as ImageIcon,
   Layers,
@@ -23,6 +24,7 @@ import {
   Lock,
   Minimize2,
   Moon,
+  Play,
   Plus,
   RotateCcw,
   RotateCw,
@@ -30,6 +32,7 @@ import {
   Scissors,
   Search,
   Shield,
+  ShieldCheck,
   Stamp,
   Sun,
   Trash2,
@@ -49,12 +52,15 @@ import {
 } from './hooks/usePdfEngine';
 import type {
   AnnotationItem,
+  DigitalSignatureInfo,
+  DocumentDiffResponse,
   DocumentInfo,
   EditorTool,
   FormFieldDto,
   ImageObjectDto,
   JobInfo,
   OrganizePageItem,
+  PipelineStepRequest,
   RedactArea,
   TextEditOp,
   TextRunDto,
@@ -154,6 +160,38 @@ export function App() {
     content: string;
   } | null>(null);
 
+  const officeInputRef = useRef<HTMLInputElement | null>(null);
+  const p12InputRef = useRef<HTMLInputElement | null>(null);
+  const [certSignerName, setCertSignerName] = useState('PDF Forge Workspace');
+  const [certReason, setCertReason] = useState('Approval & Integrity Verification');
+  const [certLocation, setCertLocation] = useState('Self-Hosted');
+  const [certP12Base64, setCertP12Base64] = useState('');
+  const [certP12Name, setCertP12Name] = useState('');
+  const [certPassword, setCertPassword] = useState('');
+  const [signaturesState, setSignaturesState] = useState<{
+    docKey: string;
+    items: DigitalSignatureInfo[];
+  }>({ docKey: '', items: [] });
+
+  const [diffCompareVer, setDiffCompareVer] = useState(1);
+  const [diffOtherId, setDiffOtherId] = useState('');
+  const [diffState, setDiffState] = useState<{
+    docKey: string;
+    data: DocumentDiffResponse;
+  } | null>(null);
+
+  const [pipeRedactEnabled, setPipeRedactEnabled] = useState(false);
+  const [pipeRedactQuery, setPipeRedactQuery] = useState('');
+  const [pipeRedactRegex, setPipeRedactRegex] = useState(false);
+  const [pipeWatermarkEnabled, setPipeWatermarkEnabled] = useState(true);
+  const [pipeWatermarkText, setPipeWatermarkText] = useState('CONFIDENTIAL');
+  const [pipeBatesEnabled, setPipeBatesEnabled] = useState(true);
+  const [pipeBatesPrefix, setPipeBatesPrefix] = useState('DOC-');
+  const [pipeOcrEnabled, setPipeOcrEnabled] = useState(false);
+  const [pipeCompressEnabled, setPipeCompressEnabled] = useState(true);
+  const [pipeProtectEnabled, setPipeProtectEnabled] = useState(false);
+  const [pipeProtectPassword, setPipeProtectPassword] = useState('');
+
   const [notice, setNotice] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
 
@@ -174,6 +212,17 @@ export function App() {
     currentDocKey && extractedResult && extractedResult.docKey === currentDocKey
       ? extractedResult.content
       : null;
+  const digitalSignatures =
+    section === 'tools' &&
+    currentDocKey &&
+    !activeDocEncrypted &&
+    signaturesState.docKey === currentDocKey
+      ? signaturesState.items
+      : [];
+  const diffResult =
+    section === 'tools' && currentDocKey && diffState && diffState.docKey === currentDocKey
+      ? diffState.data
+      : null;
   const {
     listDocuments,
     fetchPdfBytes,
@@ -182,6 +231,7 @@ export function App() {
     undo,
     getJob,
     listEmbeddedImages,
+    getSignatures,
   } = engine;
 
   useEffect(() => {
@@ -302,7 +352,7 @@ export function App() {
     };
   }, [activeDocId, activeDocVersion, activeDocPageCount, activeDocEncrypted, fetchPdfBytes]);
 
-  // Load embedded images when opening Tools & Convert
+  // Load embedded images & digital signatures when opening Tools & Convert
   useEffect(() => {
     if (section !== 'tools' || !activeDocId || activeDocVersion === undefined || activeDocEncrypted) {
       return;
@@ -311,16 +361,25 @@ export function App() {
     let cancelled = false;
     (async () => {
       try {
-        const imgs = await listEmbeddedImages(activeDocId);
-        if (!cancelled) setEmbeddedImagesState({ docKey: key, images: imgs });
+        const [imgs, sigs] = await Promise.all([
+          listEmbeddedImages(activeDocId),
+          getSignatures(activeDocId),
+        ]);
+        if (!cancelled) {
+          setEmbeddedImagesState({ docKey: key, images: imgs });
+          setSignaturesState({ docKey: key, items: sigs });
+        }
       } catch {
-        if (!cancelled) setEmbeddedImagesState({ docKey: key, images: [] });
+        if (!cancelled) {
+          setEmbeddedImagesState({ docKey: key, images: [] });
+          setSignaturesState({ docKey: key, items: [] });
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [section, activeDocId, activeDocVersion, activeDocEncrypted, listEmbeddedImages]);
+  }, [section, activeDocId, activeDocVersion, activeDocEncrypted, listEmbeddedImages, getSignatures]);
 
   // Load text runs when in edit-text mode
   useEffect(() => {
@@ -774,6 +833,82 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  const handleUploadOffice = async (file?: File) => {
+    if (!file) return;
+    const created = await engine.uploadOfficeFile(file);
+    await refreshDocList();
+    openDocument(created);
+    setNotice(`Converted ${file.name} to ${created.filename} (${created.pageCount} pages)`);
+  };
+
+  const handlePickP12File = (file?: File) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setCertP12Base64(String(reader.result || ''));
+      setCertP12Name(file.name);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleCertifyPdf = async () => {
+    if (!activeDoc) return;
+    const updated = await engine.certifyPdf(activeDoc.id, {
+      p12Base64: certP12Base64 || undefined,
+      password: certPassword || undefined,
+      signerName: certSignerName || 'PDF Forge Workspace',
+      reason: certReason || 'Approval & Integrity Verification',
+      location: certLocation || 'Self-Hosted',
+    });
+    setActiveDoc(updated);
+    setNotice(`Cryptographically signed ${updated.filename} (v${updated.version})`);
+    await refreshDocList();
+  };
+
+  const handleRunDiff = async () => {
+    if (!activeDoc) return;
+    const key = `${activeDoc.id}:${activeDoc.version}`;
+    const data = await engine.diffDocument(
+      activeDoc.id,
+      diffOtherId ? undefined : diffCompareVer,
+      diffOtherId || undefined
+    );
+    setDiffState({ docKey: key, data });
+    setNotice(
+      diffOtherId
+        ? `Compared ${activeDoc.filename} against selected PDF (${data.totalPages} pages)`
+        : `Compared v${data.leftVersion} → v${data.rightVersion} (${data.totalPages} pages)`
+    );
+  };
+
+  const handleRunPipeline = async () => {
+    if (!activeDoc) return;
+    const steps: PipelineStepRequest[] = [];
+    if (pipeRedactEnabled && pipeRedactQuery.trim()) {
+      steps.push({ type: 'search-redact', query: pipeRedactQuery.trim(), regex: pipeRedactRegex });
+    }
+    if (pipeWatermarkEnabled) {
+      steps.push({ type: 'watermark', text: pipeWatermarkText.trim() || 'CONFIDENTIAL' });
+    }
+    if (pipeBatesEnabled) {
+      steps.push({ type: 'bates', prefix: pipeBatesPrefix });
+    }
+    if (pipeOcrEnabled) {
+      steps.push({ type: 'ocr', language: ocrLanguage || 'eng' });
+    }
+    if (pipeCompressEnabled) {
+      steps.push({ type: 'compress' });
+    }
+    if (pipeProtectEnabled && pipeProtectPassword) {
+      steps.push({ type: 'protect', userPassword: pipeProtectPassword });
+    }
+    if (steps.length === 0) return;
+    const res = await engine.runPipeline(activeDoc.id, steps);
+    setActiveDoc(res.document);
+    setNotice(`Pipeline complete: ${res.executedSteps.join(' → ')}`);
+    await refreshDocList();
+  };
+
   const filteredDocs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return documents;
@@ -836,6 +971,26 @@ export function App() {
         className="hidden"
         onChange={(e) => {
           handlePickReplacementImage(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={officeInputRef}
+        type="file"
+        accept=".docx,.xlsx,.pptx,.odt,.ods,.odp,.rtf,.csv,.html,.htm,.md,.txt"
+        className="hidden"
+        onChange={(e) => {
+          void handleUploadOffice(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={p12InputRef}
+        type="file"
+        accept=".p12,.pfx"
+        className="hidden"
+        onChange={(e) => {
+          handlePickP12File(e.target.files?.[0]);
           e.target.value = '';
         }}
       />
@@ -1795,6 +1950,310 @@ export function App() {
                   </div>
                 )}
               </div>
+
+              {/* Cryptographic PKCS#12 Signing & Verification */}
+              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-neutral-400" />
+                    Digital Certificate Signing (PKCS#12)
+                  </h2>
+                  <span className="text-[11px] font-mono text-neutral-400">
+                    {digitalSignatures.length} sig(s)
+                  </span>
+                </div>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  Embed an incremental CMS/PKCS#7 detached cryptographic signature. Upload a `.p12`/`.pfx` keystore or sign with an auto-generated workspace X.509 certificate.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={certSignerName}
+                    onChange={(e) => setCertSignerName(e.target.value)}
+                    placeholder="Signer CN"
+                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={certReason}
+                    onChange={(e) => setCertReason(e.target.value)}
+                    placeholder="Reason"
+                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={certLocation}
+                    onChange={(e) => setCertLocation(e.target.value)}
+                    placeholder="Location"
+                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => p12InputRef.current?.click()}
+                    className="px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                  >
+                    {certP12Name ? `Cert: ${certP12Name}` : 'Upload .p12 (Optional)'}
+                  </button>
+                  {certP12Name && (
+                    <input
+                      type="password"
+                      value={certPassword}
+                      onChange={(e) => setCertPassword(e.target.value)}
+                      placeholder="Keystore passphrase"
+                      className="w-40 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    disabled={engine.busy || activeDoc.encrypted}
+                    onClick={() => void handleCertifyPdf()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Sign &amp; Certify
+                  </button>
+                </div>
+                {digitalSignatures.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    {digitalSignatures.map((sig) => (
+                      <div
+                        key={`${sig.fieldName}-${sig.signDate}`}
+                        className="flex items-center justify-between gap-2 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-neutral-900 dark:text-white truncate">
+                            {sig.signerName} · {sig.reason || 'Signed'}
+                          </div>
+                          <div className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                            {sig.location} {sig.selfSigned ? '(Self-signed)' : '(CA-signed)'}
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${
+                            sig.integrityVerified
+                              ? 'bg-emerald-500/15 text-emerald-500'
+                              : 'bg-rose-500/15 text-rose-500'
+                          }`}
+                        >
+                          {sig.integrityVerified ? 'Verified' : 'Tampered'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Version & Document Visual Diff */}
+              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
+                    <GitCompareArrows className="w-4 h-4 text-neutral-400" />
+                    Version &amp; Visual Diff
+                  </h2>
+                  <span className="text-[11px] font-mono text-neutral-400">
+                    Current v{activeDoc.version}
+                  </span>
+                </div>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  Compare against an earlier version or another workspace PDF with line-by-line text deltas and visual pixel highlights.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={diffOtherId}
+                    onChange={(e) => setDiffOtherId(e.target.value)}
+                    className="flex-1 min-w-[140px] rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                  >
+                    <option value="">Compare against version of this PDF</option>
+                    {documents
+                      .filter((d) => d.id !== activeDoc.id && !d.encrypted)
+                      .map((d) => (
+                        <option key={d.id} value={d.id}>
+                          Other PDF: {d.filename}
+                        </option>
+                      ))}
+                  </select>
+                  {!diffOtherId && (
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, activeDoc.version)}
+                      value={diffCompareVer}
+                      onChange={(e) => setDiffCompareVer(Number(e.target.value))}
+                      title="Version number to compare against"
+                      className="w-20 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    disabled={engine.busy || activeDoc.encrypted}
+                    onClick={() => void handleRunDiff()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                  >
+                    <GitCompareArrows className="w-3.5 h-3.5" />
+                    Compare
+                  </button>
+                </div>
+                {diffResult && (
+                  <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
+                    {diffResult.pages.map((pg) => (
+                      <div
+                        key={pg.pageNumber}
+                        className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between text-xs font-medium">
+                          <span>Page {pg.pageNumber}</span>
+                          <span className="text-[11px] font-mono text-rose-500">
+                            {pg.changedPercent.toFixed(2)}% visual delta
+                          </span>
+                        </div>
+                        {pg.diffPreviewDataUrl && (
+                          <img
+                            src={pg.diffPreviewDataUrl}
+                            alt={`Diff page ${pg.pageNumber}`}
+                            className="w-full max-h-40 object-contain rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white"
+                          />
+                        )}
+                        <div className="max-h-24 overflow-y-auto text-[11px] font-mono space-y-0.5">
+                          {pg.lines
+                            .filter((l) => l.type !== 'UNCHANGED')
+                            .slice(0, 12)
+                            .map((l, idx) => (
+                              <div
+                                key={`${pg.pageNumber}-${idx}`}
+                                className={
+                                  l.type === 'ADDED'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }
+                              >
+                                {l.type === 'ADDED' ? '+ ' : '- '}
+                                {l.text}
+                              </div>
+                            ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Batch Automation Pipeline */}
+              <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
+                      <Play className="w-4 h-4 text-neutral-400" />
+                      Batch Automation Pipeline
+                    </h2>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                      Chain multiple PDF transformations sequentially into a single atomic document version.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={engine.busy || activeDoc.encrypted}
+                    onClick={() => void handleRunPipeline()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    Run Pipeline
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2">
+                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pipeRedactEnabled}
+                        onChange={(e) => setPipeRedactEnabled(e.target.checked)}
+                      />
+                      1. Search &amp; Redact
+                    </label>
+                    <input
+                      type="text"
+                      value={pipeRedactQuery}
+                      onChange={(e) => setPipeRedactQuery(e.target.value)}
+                      placeholder="Pattern / phrase..."
+                      className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
+                    />
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-500 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pipeRedactRegex}
+                        onChange={(e) => setPipeRedactRegex(e.target.checked)}
+                      />
+                      Regex
+                    </label>
+                  </div>
+                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2">
+                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pipeWatermarkEnabled}
+                        onChange={(e) => setPipeWatermarkEnabled(e.target.checked)}
+                      />
+                      2. Watermark Stamp
+                    </label>
+                    <input
+                      type="text"
+                      value={pipeWatermarkText}
+                      onChange={(e) => setPipeWatermarkText(e.target.value)}
+                      placeholder="CONFIDENTIAL"
+                      className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
+                    />
+                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={pipeBatesEnabled}
+                        onChange={(e) => setPipeBatesEnabled(e.target.checked)}
+                      />
+                      3. Bates Prefix
+                    </label>
+                    <input
+                      type="text"
+                      value={pipeBatesPrefix}
+                      onChange={(e) => setPipeBatesPrefix(e.target.value)}
+                      placeholder="DOC-"
+                      className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2">
+                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pipeOcrEnabled}
+                        onChange={(e) => setPipeOcrEnabled(e.target.checked)}
+                      />
+                      4. Tesseract OCR ({ocrLanguage || 'eng'})
+                    </label>
+                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pipeCompressEnabled}
+                        onChange={(e) => setPipeCompressEnabled(e.target.checked)}
+                      />
+                      5. Stream Compression
+                    </label>
+                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={pipeProtectEnabled}
+                        onChange={(e) => setPipeProtectEnabled(e.target.checked)}
+                      />
+                      6. Lock (AES-256)
+                    </label>
+                    <input
+                      type="password"
+                      value={pipeProtectPassword}
+                      onChange={(e) => setPipeProtectPassword(e.target.value)}
+                      placeholder="Optional open password"
+                      className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
           </main>
         ) : (
@@ -1820,11 +2279,22 @@ export function App() {
                       Drop a PDF here or browse to start editing
                     </div>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                      In-place text editing, PDF.js preview, split/merge, forms, compression, and Tesseract OCR.
+                      In-place text editing, PDF.js preview, Office/Markdown conversion, cryptographic signing, and Tesseract OCR.
                     </p>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      officeInputRef.current?.click();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800 transition"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Office → PDF
+                  </button>
                   <button
                     type="button"
                     onClick={(e) => {

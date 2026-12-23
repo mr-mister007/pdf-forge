@@ -4,8 +4,11 @@ import io.github.pdfstudio.model.PdfDtos.AddTextRequest;
 import io.github.pdfstudio.model.PdfDtos.AnnotateRequest;
 import io.github.pdfstudio.model.PdfDtos.AnnotationItem;
 import io.github.pdfstudio.model.PdfDtos.BatesRequest;
+import io.github.pdfstudio.model.PdfDtos.CertifyPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.ConvertToPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.CropRequest;
+import io.github.pdfstudio.model.PdfDtos.DigitalSignatureInfo;
+import io.github.pdfstudio.model.PdfDtos.DocumentDiffResponse;
 import io.github.pdfstudio.model.PdfDtos.DocumentInfo;
 import io.github.pdfstudio.model.PdfDtos.EditTextRequest;
 import io.github.pdfstudio.model.PdfDtos.EditTextResponse;
@@ -19,6 +22,9 @@ import io.github.pdfstudio.model.PdfDtos.OcrRequest;
 import io.github.pdfstudio.model.PdfDtos.OcrResponse;
 import io.github.pdfstudio.model.PdfDtos.OrganizePageItem;
 import io.github.pdfstudio.model.PdfDtos.OrganizeRequest;
+import io.github.pdfstudio.model.PdfDtos.PipelineRequest;
+import io.github.pdfstudio.model.PdfDtos.PipelineResponse;
+import io.github.pdfstudio.model.PdfDtos.PipelineStepRequest;
 import io.github.pdfstudio.model.PdfDtos.ProtectPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.RedactArea;
 import io.github.pdfstudio.model.PdfDtos.RedactRequest;
@@ -740,5 +746,66 @@ class DocumentResourceTest {
         assertEquals(1, afterSwap.size());
         assertEquals(120, afterSwap.get(0).widthPx());
         assertEquals(60, afterSwap.get(0).heightPx());
+    }
+
+    @Test
+    void testCertifySignatureDiffPipelineOfficeFallbackAndMetrics() {
+        // 1. Upload via /from-office using native Markdown fallback + run pipeline (watermark + bates + compress)
+        DocumentInfo doc = given()
+                .multiPart("file", "notes.md", "# Phase 6 Notes\n\nOriginal paragraph here.".getBytes(), "text/markdown")
+                .when().post("/api/documents/from-office")
+                .then().statusCode(201)
+                .extract().as(DocumentInfo.class);
+        assertEquals("notes.pdf", doc.filename());
+
+        PipelineResponse pipe = given()
+                .contentType(ContentType.JSON)
+                .body(new PipelineRequest(List.of(
+                        new PipelineStepRequest("watermark", "DRAFT", null, null, null, null, null),
+                        new PipelineStepRequest("bates", null, null, null, null, "P6-", null),
+                        new PipelineStepRequest("compress", null, null, null, null, null, null)
+                )))
+                .when().post("/api/documents/{id}/pipeline", doc.id())
+                .then().statusCode(200)
+                .extract().as(PipelineResponse.class);
+        assertEquals(2, pipe.document().version());
+        assertEquals(3, pipe.executedSteps().size());
+
+        // 2. Cryptographic self-signed certification + verification
+        DocumentInfo signed = given()
+                .contentType(ContentType.JSON)
+                .body(new CertifyPdfRequest(null, null, "QA Signer", "Release Approval", "Kochi"))
+                .when().post("/api/documents/{id}/certify", doc.id())
+                .then().statusCode(200)
+                .extract().as(DocumentInfo.class);
+        assertEquals(3, signed.version());
+
+        List<DigitalSignatureInfo> sigs = given()
+                .when().get("/api/documents/{id}/signatures", doc.id())
+                .then().statusCode(200)
+                .extract().as(new TypeRef<>() {});
+        assertEquals(1, sigs.size());
+        assertEquals("QA Signer", sigs.get(0).signerName());
+        assertEquals("Release Approval", sigs.get(0).reason());
+        assertTrue(sigs.get(0).integrityVerified());
+
+        // 3. Version diff (v1 vs latest v3)
+        DocumentDiffResponse diff = given()
+                .queryParam("compareVersion", 1)
+                .when().get("/api/documents/{id}/diff", doc.id())
+                .then().statusCode(200)
+                .extract().as(DocumentDiffResponse.class);
+        assertEquals(1, diff.leftVersion());
+        assertEquals(3, diff.rightVersion());
+        assertEquals(1, diff.totalPages());
+        assertTrue(diff.pages().get(0).changedPercent() > 0.1);
+        assertTrue(diff.pages().get(0).diffPreviewDataUrl().startsWith("data:image/png;base64,"));
+
+        // 4. Prometheus metrics endpoint
+        String metrics = given()
+                .when().get("/q/metrics")
+                .then().statusCode(200)
+                .extract().asString();
+        assertTrue(metrics.contains("http_server_requests") || metrics.contains("jvm_"));
     }
 }

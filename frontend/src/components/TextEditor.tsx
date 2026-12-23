@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Crop, Search, ShieldAlert, X } from 'lucide-react';
 import type { AnnotationItem, EditorTool, RedactArea, TextEditOp, TextRunDto } from '../types/pdf';
 
@@ -104,6 +104,12 @@ export function TextEditor({
 
   // Signature / Image placement preview (in PDF points)
   const [stampPos, setStampPos] = useState<{ x: number; y: number; width: number } | null>(null);
+  const [stampDrag, setStampDrag] = useState<
+    | { mode: 'move'; offsetX: number; offsetY: number }
+    | { mode: 'resize'; startClientX: number; startWidth: number }
+    | null
+  >(null);
+  const suppressCanvasClickRef = useRef(false);
 
   const dirtyEntries = textRuns.filter(
     (r) => draftEdits[r.id] !== undefined && draftEdits[r.id] !== r.text
@@ -116,6 +122,25 @@ export function TextEditor({
     return {
       x: Math.max(0, (clientX - rect.left) / scale),
       y: Math.max(0, (clientY - rect.top) / scale),
+    };
+  };
+
+  const getPageSizePt = () => {
+    const rect = overlayRef.current?.getBoundingClientRect();
+    return {
+      width: rect && rect.width > 0 ? rect.width / scale : 612,
+      height: rect && rect.height > 0 ? rect.height / scale : 792,
+    };
+  };
+
+  const clampStamp = (x: number, y: number, width: number, aspectRatio: number) => {
+    const page = getPageSizePt();
+    const safeWidth = Math.min(Math.max(50, width), Math.min(360, page.width));
+    const safeHeight = safeWidth / Math.max(0.2, aspectRatio);
+    return {
+      x: Math.min(Math.max(0, x), Math.max(0, page.width - safeWidth)),
+      y: Math.min(Math.max(0, y), Math.max(0, page.height - safeHeight)),
+      width: safeWidth,
     };
   };
 
@@ -180,6 +205,10 @@ export function TextEditor({
   };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressCanvasClickRef.current) {
+      suppressCanvasClickRef.current = false;
+      return;
+    }
     if ((e.target as HTMLElement).closest('[data-ui-popover="true"]')) return;
     if (tool === 'add-text') {
       const pt = toPdfPt(e.clientX, e.clientY);
@@ -188,8 +217,89 @@ export function TextEditor({
     } else if ((tool === 'sign' || tool === 'add-image') && pendingStamp) {
       const pt = toPdfPt(e.clientX, e.clientY);
       const defaultW = tool === 'sign' ? 140 : 180;
-      setStampPos({ x: pt.x, y: pt.y, width: defaultW });
+      setStampPos((prev) => {
+        const width = prev?.width ?? defaultW;
+        const height = width / Math.max(0.2, pendingStamp.aspectRatio);
+        return clampStamp(pt.x - width / 2, pt.y - height / 2, width, pendingStamp.aspectRatio);
+      });
     }
+  };
+
+  useEffect(() => {
+    if (!stampDrag || !pendingStamp) return;
+
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      if (!overlayRef.current) return;
+      const rect = overlayRef.current.getBoundingClientRect();
+      const pageW = rect.width > 0 ? rect.width / scale : 612;
+      const pageH = rect.height > 0 ? rect.height / scale : 792;
+      const aspectRatio = Math.max(0.2, pendingStamp.aspectRatio);
+
+      setStampPos((prev) => {
+        if (!prev) return null;
+        if (stampDrag.mode === 'move') {
+          const ptrX = (e.clientX - rect.left) / scale;
+          const ptrY = (e.clientY - rect.top) / scale;
+          const h = prev.width / aspectRatio;
+          return {
+            x: Math.min(Math.max(0, ptrX - stampDrag.offsetX), Math.max(0, pageW - prev.width)),
+            y: Math.min(Math.max(0, ptrY - stampDrag.offsetY), Math.max(0, pageH - h)),
+            width: prev.width,
+          };
+        }
+        const deltaPt = (e.clientX - stampDrag.startClientX) / scale;
+        const maxWidthOnPage = Math.min(360, Math.max(50, pageW - prev.x));
+        const nextWidth = Math.min(Math.max(50, stampDrag.startWidth + deltaPt), maxWidthOnPage);
+        const nextHeight = nextWidth / aspectRatio;
+        return {
+          x: Math.min(prev.x, Math.max(0, pageW - nextWidth)),
+          y: Math.min(prev.y, Math.max(0, pageH - nextHeight)),
+          width: nextWidth,
+        };
+      });
+    };
+
+    const handleWindowPointerUp = () => {
+      setStampDrag(null);
+      window.requestAnimationFrame(() => {
+        suppressCanvasClickRef.current = false;
+      });
+    };
+
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
+    };
+  }, [stampDrag, pendingStamp, scale]);
+
+  const handleStampPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!stampPos || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('[data-stamp-control="true"]')) return;
+    e.stopPropagation();
+    e.preventDefault();
+    suppressCanvasClickRef.current = true;
+    const pt = toPdfPt(e.clientX, e.clientY);
+    setStampDrag({
+      mode: 'move',
+      offsetX: pt.x - stampPos.x,
+      offsetY: pt.y - stampPos.y,
+    });
+  };
+
+  const handleStampResizePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!stampPos || e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    suppressCanvasClickRef.current = true;
+    setStampDrag({
+      mode: 'resize',
+      startClientX: e.clientX,
+      startWidth: stampPos.width,
+    });
   };
 
   const handleAddSubmit = async (e: React.FormEvent) => {
@@ -219,6 +329,7 @@ export function TextEditor({
       width: stampPos.width,
       height,
     });
+    setStampDrag(null);
     setStampPos(null);
     onClearStamp();
   };
@@ -650,27 +761,51 @@ export function TextEditor({
       {(tool === 'sign' || tool === 'add-image') && pendingStamp && stampPos && (
         <div
           data-ui-popover="true"
+          data-stamp-preview="true"
+          aria-label={`Draggable ${pendingStamp.label} placement`}
           onClick={(e) => e.stopPropagation()}
+          onPointerDown={handleStampPointerDown}
           style={{
             left: `${stampPos.x * scale}px`,
             top: `${stampPos.y * scale}px`,
             width: `${stampPos.width * scale}px`,
           }}
-          className="pointer-events-auto absolute z-30 ring-2 ring-indigo-600 bg-white/80 rounded-md p-1 shadow-lg"
+          className={`pointer-events-auto absolute z-30 ring-2 ring-indigo-600 bg-white/80 rounded-md p-1 shadow-lg select-none touch-none ${
+            stampDrag?.mode === 'move' ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
         >
-          <img
-            src={pendingStamp.dataUrl}
-            alt={pendingStamp.label}
-            className="w-full h-auto block pointer-events-none"
-          />
-          <div className="mt-2 flex items-center gap-2 bg-white dark:bg-[#1A1C22] border border-neutral-200 dark:border-neutral-700 rounded-xl px-2.5 py-1.5 shadow-md">
+          <div className="relative">
+            <img
+              src={pendingStamp.dataUrl}
+              alt={pendingStamp.label}
+              draggable={false}
+              className="w-full h-auto block pointer-events-none select-none"
+            />
+            <button
+              type="button"
+              data-stamp-control="true"
+              aria-label={`Resize ${pendingStamp.label}`}
+              onPointerDown={handleStampResizePointerDown}
+              title="Drag to resize"
+              className="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 rounded-full bg-indigo-600 border-2 border-white shadow cursor-nwse-resize hover:scale-110 transition-transform"
+            />
+          </div>
+          <div
+            data-stamp-control="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            className="mt-2 flex items-center gap-2 bg-white dark:bg-[#1A1C22] border border-neutral-200 dark:border-neutral-700 rounded-xl px-2.5 py-1.5 shadow-md cursor-default"
+          >
             <input
               type="range"
               min={50}
               max={360}
-              value={stampPos.width}
+              value={Math.round(stampPos.width)}
               onChange={(e) =>
-                setStampPos((prev) => (prev ? { ...prev, width: Number(e.target.value) } : null))
+                setStampPos((prev) =>
+                  prev
+                    ? clampStamp(prev.x, prev.y, Number(e.target.value), pendingStamp.aspectRatio)
+                    : null
+                )
               }
               className="w-20"
             />
@@ -685,6 +820,7 @@ export function TextEditor({
             <button
               type="button"
               onClick={() => {
+                setStampDrag(null);
                 setStampPos(null);
                 onClearStamp();
               }}

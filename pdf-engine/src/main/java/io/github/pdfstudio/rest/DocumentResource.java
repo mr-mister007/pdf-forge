@@ -3,8 +3,11 @@ package io.github.pdfstudio.rest;
 import io.github.pdfstudio.model.PdfDtos.AddTextRequest;
 import io.github.pdfstudio.model.PdfDtos.AnnotateRequest;
 import io.github.pdfstudio.model.PdfDtos.BatesRequest;
+import io.github.pdfstudio.model.PdfDtos.CertifyPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.ConvertToPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.CropRequest;
+import io.github.pdfstudio.model.PdfDtos.DigitalSignatureInfo;
+import io.github.pdfstudio.model.PdfDtos.DocumentDiffResponse;
 import io.github.pdfstudio.model.PdfDtos.DocumentInfo;
 import io.github.pdfstudio.model.PdfDtos.EditTextRequest;
 import io.github.pdfstudio.model.PdfDtos.EditTextResponse;
@@ -19,6 +22,9 @@ import io.github.pdfstudio.model.PdfDtos.MergeRequest;
 import io.github.pdfstudio.model.PdfDtos.OcrRequest;
 import io.github.pdfstudio.model.PdfDtos.OcrResponse;
 import io.github.pdfstudio.model.PdfDtos.OrganizeRequest;
+import io.github.pdfstudio.model.PdfDtos.PipelineRequest;
+import io.github.pdfstudio.model.PdfDtos.PipelineResponse;
+import io.github.pdfstudio.model.PdfDtos.PipelineStepRequest;
 import io.github.pdfstudio.model.PdfDtos.ProtectPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.RedactRequest;
 import io.github.pdfstudio.model.PdfDtos.RedactResponse;
@@ -30,6 +36,8 @@ import io.github.pdfstudio.model.PdfDtos.TextRunDto;
 import io.github.pdfstudio.model.PdfDtos.UnlockPdfRequest;
 import io.github.pdfstudio.model.PdfDtos.WatermarkRequest;
 import io.github.pdfstudio.service.AsyncJobService;
+import io.github.pdfstudio.service.OfficeConversionService;
+import io.github.pdfstudio.service.PdfDiffService;
 import io.github.pdfstudio.service.PdfInspectionService;
 import io.github.pdfstudio.service.PdfManipulationService;
 import io.github.pdfstudio.service.PdfManipulationService.EditOutcome;
@@ -37,6 +45,7 @@ import io.github.pdfstudio.service.PdfManipulationService.RedactOutcome;
 import io.github.pdfstudio.service.PdfManipulationService.SearchRedactOutcome;
 import io.github.pdfstudio.service.PdfOcrService;
 import io.github.pdfstudio.service.PdfOcrService.OcrResult;
+import io.github.pdfstudio.service.PdfSigningService;
 import io.github.pdfstudio.storage.DocumentStorageService;
 import io.github.pdfstudio.storage.DocumentStorageService.StoredMeta;
 import jakarta.inject.Inject;
@@ -80,6 +89,15 @@ public class DocumentResource {
 
     @Inject
     AsyncJobService asyncJobService;
+
+    @Inject
+    PdfSigningService signingService;
+
+    @Inject
+    OfficeConversionService officeConversionService;
+
+    @Inject
+    PdfDiffService diffService;
 
     @POST
     @Consumes(MediaType.MULTIPART_FORM_DATA)
@@ -606,6 +624,161 @@ public class DocumentResource {
         String ownerId = effectiveOwner(headerOwner, queryWorkspace);
         String content = inspection.extractText(storage.getCurrentPdfPath(id, ownerId), format);
         return new ExtractedTextResponse(format, content);
+    }
+
+    @POST
+    @Path("/from-office")
+    @Consumes(MediaType.MULTIPART_FORM_DATA)
+    public Response fromOffice(
+            @RestForm("file") FileUpload file,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        if (file == null || file.uploadedFile() == null) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity("{\"error\":\"Missing multipart field 'file'\"}").build();
+        }
+        String original = file.fileName() != null ? file.fileName() : "office-doc.docx";
+        String outName = original.replaceFirst("\\.[^.]+$", "") + ".pdf";
+        java.nio.file.Path tmp = storage.createTempPdfPath("office");
+        try {
+            byte[] raw = Files.readAllBytes(file.uploadedFile());
+            officeConversionService.convertToPdf(original, raw, tmp);
+            StoredMeta created = storage.createFromPath(outName, tmp, ownerId);
+            DocumentInfo info = inspection.inspect(created, storage.getCurrentPdfPath(created.id()));
+            return Response.status(Response.Status.CREATED).entity(info).build();
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    @POST
+    @Path("/{id}/certify")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public DocumentInfo certify(
+            @PathParam("id") String id,
+            CertifyPdfRequest request,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        java.nio.file.Path src = storage.getCurrentPdfPath(id, ownerId);
+        java.nio.file.Path tmp = storage.createTempPdfPath("cert");
+        try {
+            signingService.signPdf(src, request, tmp);
+            StoredMeta updated = storage.commitNewVersion(id, tmp, "certify");
+            return inspection.inspect(updated, storage.getPdfPath(id, updated.version()));
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    @GET
+    @Path("/{id}/signatures")
+    public List<DigitalSignatureInfo> signatures(
+            @PathParam("id") String id,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        return signingService.verifySignatures(storage.getCurrentPdfPath(id, ownerId));
+    }
+
+    @GET
+    @Path("/{id}/diff")
+    public DocumentDiffResponse diff(
+            @PathParam("id") String id,
+            @QueryParam("compareVersion") @DefaultValue("1") int compareVersion,
+            @QueryParam("otherId") String otherId,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        StoredMeta currentMeta = storage.getMeta(id, ownerId);
+        java.nio.file.Path rightPdf = storage.getCurrentPdfPath(id, ownerId);
+        if (otherId != null && !otherId.isBlank()) {
+            StoredMeta leftMeta = storage.getMeta(otherId, ownerId);
+            java.nio.file.Path leftPdf = storage.getCurrentPdfPath(otherId, ownerId);
+            return diffService.compare(leftPdf, leftMeta.version(), rightPdf, currentMeta.version());
+        }
+        int targetVer = Math.max(1, Math.min(compareVersion, currentMeta.version()));
+        java.nio.file.Path leftPdf = storage.getPdfPath(id, targetVer);
+        return diffService.compare(leftPdf, targetVer, rightPdf, currentMeta.version());
+    }
+
+    @POST
+    @Path("/{id}/pipeline")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public PipelineResponse runPipeline(
+            @PathParam("id") String id,
+            PipelineRequest request,
+            @HeaderParam("X-Workspace-User") @DefaultValue("default") String ownerId
+    ) throws IOException {
+        if (request == null || request.steps() == null || request.steps().isEmpty()) {
+            throw new IllegalArgumentException("Pipeline requires at least one step");
+        }
+        java.nio.file.Path src = storage.getCurrentPdfPath(id, ownerId);
+        java.nio.file.Path current = storage.createTempPdfPath("pipe-cur");
+        java.nio.file.Path next = storage.createTempPdfPath("pipe-next");
+        Files.copy(src, current, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+
+        List<String> executed = new ArrayList<>();
+        try {
+            for (PipelineStepRequest step : request.steps()) {
+                if (step == null || step.type() == null) continue;
+                String kind = step.type().trim().toLowerCase();
+                switch (kind) {
+                    case "search-redact" -> {
+                        if (step.query() == null || step.query().isBlank()) break;
+                        try {
+                            SearchRedactOutcome sr = manipulation.searchAndRedact(
+                                    current,
+                                    new SearchRedactRequest(step.query(), Boolean.TRUE.equals(step.regex()), false, true),
+                                    next
+                            );
+                            Files.copy(next, current, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                            executed.add("Search & Redact (" + sr.matchesFound() + " matches)");
+                        } catch (IllegalArgumentException noMatches) {
+                            executed.add("Search & Redact (0 matches)");
+                        }
+                    }
+                    case "watermark" -> {
+                        String wm = (step.text() != null && !step.text().isBlank()) ? step.text() : "CONFIDENTIAL";
+                        manipulation.watermark(current, new WatermarkRequest(wm, 0.22f, 44f, 45f, "#64748b", null), next);
+                        Files.copy(next, current, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        executed.add("Watermark (" + wm + ")");
+                    }
+                    case "bates" -> {
+                        String prefix = step.prefix() != null ? step.prefix() : "DOC-";
+                        manipulation.batesNumber(current, new BatesRequest(prefix, 1, 4, "bottom-right", 10f, "#334155", null), next);
+                        Files.copy(next, current, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        executed.add("Bates (" + (prefix.isEmpty() ? "Page X of Y" : prefix) + ")");
+                    }
+                    case "ocr" -> {
+                        String lang = (step.language() != null && !step.language().isBlank()) ? step.language() : "eng";
+                        OcrResult res = ocrService.applyOcr(current, next, lang, null);
+                        Files.copy(next, current, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        executed.add("OCR (" + res.wordsRecognized() + " words)");
+                    }
+                    case "compress" -> {
+                        manipulation.compress(current, next);
+                        Files.copy(next, current, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        executed.add("Compress");
+                    }
+                    case "protect" -> {
+                        if (step.userPassword() == null || step.userPassword().isEmpty()) {
+                            throw new IllegalArgumentException("Protect step requires userPassword");
+                        }
+                        manipulation.protectPdf(current, new ProtectPdfRequest(step.userPassword(), step.userPassword(), true, false, false), next);
+                        Files.copy(next, current, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        executed.add("Protect (AES-256)");
+                    }
+                    default -> throw new IllegalArgumentException("Unsupported pipeline step: " + step.type());
+                }
+            }
+            if (executed.isEmpty()) {
+                throw new IllegalArgumentException("No valid pipeline steps were executed");
+            }
+            StoredMeta updated = storage.commitNewVersion(id, current, "pipeline");
+            DocumentInfo info = inspection.inspect(updated, storage.getPdfPath(id, updated.version()));
+            return new PipelineResponse(info, executed);
+        } finally {
+            Files.deleteIfExists(current);
+            Files.deleteIfExists(next);
+        }
     }
 
     private static String effectiveOwner(String headerOwner, String queryWorkspace) {

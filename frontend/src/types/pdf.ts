@@ -124,6 +124,50 @@ export interface ExtractedTextResponse {
   content: string;
 }
 
+export interface DigitalSignatureInfo {
+  fieldName: string;
+  signerName: string;
+  reason: string;
+  location: string;
+  signDate: string;
+  integrityVerified: boolean;
+  selfSigned: boolean;
+}
+
+export interface DiffLineDto {
+  type: 'ADDED' | 'REMOVED' | 'UNCHANGED';
+  text: string;
+}
+
+export interface PageDiffDto {
+  pageNumber: number;
+  changedPercent: number;
+  lines: DiffLineDto[];
+  diffPreviewDataUrl: string;
+}
+
+export interface DocumentDiffResponse {
+  leftVersion: number;
+  rightVersion: number;
+  totalPages: number;
+  pages: PageDiffDto[];
+}
+
+export interface PipelineStepRequest {
+  type: 'search-redact' | 'watermark' | 'bates' | 'ocr' | 'compress' | 'protect';
+  text?: string;
+  query?: string;
+  regex?: boolean;
+  language?: string;
+  prefix?: string;
+  userPassword?: string;
+}
+
+export interface PipelineResponse {
+  document: DocumentInfo;
+  executedSteps: string[];
+}
+
 export type EditorTool =
   | 'view'
   | 'edit-text'

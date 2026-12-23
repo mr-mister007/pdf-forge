@@ -25,13 +25,14 @@ Zero external cloud uploads — edit text in place, redact sensitive tokens, fil
 
 - **In-Place Text Editing & Unicode Fonts:** Extracts positioned text runs (`PDFTextStripper`), rewrites PDF content streams via SAMBox with automatic overlay fallback and overflow warnings, and embeds Liberation/DejaVu Unicode TTF subset fonts (`PDType0Font`).
 - **True Glyph-Stripping Redaction:** Supports both interactive box redaction and **Search-and-Redact** (literal or regex across all pages) with optional metadata/XMP stripping.
-- **PDF Security (AES-256):** Password-protect PDFs with user/owner passwords and granular permission flags (print, copy, modify), or unlock encrypted PDFs back into the workspace.
+- **PDF Security (AES-256) & Cryptographic Signing (PKCS#12):** Password-protect PDFs with user/owner passwords and granular permission flags (or unlock encrypted PDFs), embed detached CMS/PKCS#7 X.509 digital signatures (`BouncyCastle` + `PDFBox`), and verify signature integrity.
 - **Embedded Image Inspector & Swap:** Inspect raster `PDImageXObject` assets inside any PDF with live thumbnails and swap images in-place while keeping layout bounds intact.
 - **Annotations & Signing:** Add text boxes, highlights, freehand ink strokes, signature stamps, image overlays, watermarks, Bates/page numbering, and page cropping.
-- **Page Operations & Conversions:** Split page ranges, merge multiple documents, reorder/rotate/delete pages, convert PNG/JPEG batches to PDF, render HTML/Markdown/plain text to multi-page A4 PDFs, extract UTF-8 text or Markdown (`PDF → Text / MD`), and export pages as PNG/JPEG ZIP archives.
+- **Page Operations, Office & Document Conversions:** Split page ranges, merge multiple documents, reorder/rotate/delete pages, convert **Office files** (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.rtf`, `.csv` via **Gotenberg / LibreOffice**), PNG/JPEG batches, HTML/Markdown/plain text → PDF, extract UTF-8 text or Markdown (`PDF → Text / MD`), and export pages as PNG/JPEG ZIP archives.
+- **Version Diff & Batch Automation Pipelines:** Compare any two versions or PDFs with LCS line deltas and highlighted visual pixel diff overlays, and chain multi-step pipelines (`Search-Redact → Watermark → Bates → OCR → Compress → Protect`) into one atomic version.
 - **AcroForm Inspection & Filling:** Inspect interactive form fields, fill text/checkbox/choice values, and optionally flatten forms.
 - **Async OCR & Compression:** Run Tesseract 5 searchable OCR (with 240 DPI contrast-normalized grayscale preprocessing) and image/stream Flate compression synchronously or via background worker jobs tracked with live polling (`GET /api/jobs/{jobId}`).
-- **Multi-User Persistence:** Stores document metadata, version history (with undo), and async jobs in **PostgreSQL**, caches hot state in **Redis**, stores PDF blobs in **SeaweedFS**, and isolates workspaces via the UI workspace switcher (`X-Workspace-User`).
+- **Multi-User Persistence & Observability:** Stores document metadata, version history (with undo), and async jobs in **PostgreSQL**, caches hot state in **Redis**, stores PDF blobs in **SeaweedFS**, isolates workspaces (`X-Workspace-User`), and exposes Prometheus metrics at `/q/metrics`.
 - **Modern Workspace UI:** Dark & Light themes, collapsible sidebar rail, PDF.js canvas viewer with thumbnail strip, zoom/rotation controls, and Vite chunk splitting (`pdfjs`, `icons`).
 
 ---
@@ -145,9 +146,14 @@ Configure database credentials, Redis/SeaweedFS endpoints, persistent volumes, a
 | `GET /api/jobs` & `/api/jobs/{jobId}` | List or poll async job status (`PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`) |
 | `GET / POST /api/documents/{id}/forms` & `/forms/fill` | Inspect and fill/flatten AcroForm fields |
 | `POST /api/documents/{id}/protect` & `/unlock` | Encrypt PDF with AES-256 permissions or unlock with password |
+| `POST /api/documents/{id}/certify` & `GET /signatures` | Embed PKCS#12 cryptographic CMS signature and verify integrity |
+| `POST /api/documents/from-office` | Convert DOCX/XLSX/PPTX/ODT/RTF/CSV/HTML/MD/TXT to PDF via Gotenberg |
+| `GET /api/documents/{id}/diff` | Line-level text diff + visual pixel-highlight diff across versions or PDFs |
+| `POST /api/documents/{id}/pipeline` | Chain Search-Redact, Watermark, Bates, OCR, Compress, and Protect in one run |
 | `GET /api/documents/{id}/images` & `POST /replace-image` | Inspect embedded raster images and swap in-place |
 | `GET /api/documents/{id}/extract-text` | Extract plain text or Markdown headings/paragraphs (`?format=text\|markdown`) |
 | `GET /api/documents/{id}/export-images` | Export all pages as PNG/JPEG ZIP |
+| `GET /q/metrics` & `GET /q/health` | Prometheus metrics & Quarkus health checks |
 
 ## License
 

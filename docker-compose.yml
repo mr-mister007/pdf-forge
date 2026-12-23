@@ -14,6 +14,7 @@ services:
       POSTGRES_USER: pdfstudio
       POSTGRES_PASSWORD: pdfstudio_dev_password
       REDIS_URL: redis://redis:6379
+      GOTENBERG_URL: http://gotenberg:3000
     volumes:
       - pdf_data:/data/documents
     depends_on:
@@ -22,6 +23,8 @@ services:
       redis:
         condition: service_started
       seaweedfs:
+        condition: service_started
+      gotenberg:
         condition: service_started
 
   frontend:
@@ -64,6 +67,12 @@ services:
       - "9333:9333"   # Master
     volumes:
       - seaweedfs_data:/data
+
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    ports:
+      - "3001:3000"
+    restart: unless-stopped
 
 volumes:
   pdf_data:

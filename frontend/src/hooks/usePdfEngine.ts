@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useState } from 'react';
 import type {
   AnnotationItem,
+  DigitalSignatureInfo,
+  DocumentDiffResponse,
   DocumentInfo,
   EditTextResponse,
   ExtractedTextResponse,
@@ -9,6 +11,8 @@ import type {
   JobInfo,
   OcrResponse,
   OrganizePageItem,
+  PipelineResponse,
+  PipelineStepRequest,
   RedactArea,
   RedactResponse,
   SearchRedactResponse,
@@ -523,6 +527,76 @@ export function usePdfEngine() {
     [run]
   );
 
+  const uploadOfficeFile = useCallback(
+    (file: File) =>
+      run(async () => {
+        const form = new FormData();
+        form.append('file', file);
+        return parseJson<DocumentInfo>(
+          await apiFetch(`${API_BASE}/from-office`, { method: 'POST', body: form })
+        );
+      }),
+    [run]
+  );
+
+  const certifyPdf = useCallback(
+    (
+      id: string,
+      payload: {
+        p12Base64?: string;
+        password?: string;
+        signerName?: string;
+        reason?: string;
+        location?: string;
+      }
+    ) =>
+      run(async () =>
+        parseJson<DocumentInfo>(
+          await apiFetch(`${API_BASE}/${id}/certify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+        )
+      ),
+    [run]
+  );
+
+  const getSignatures = useCallback(
+    (id: string) =>
+      run(async () =>
+        parseJson<DigitalSignatureInfo[]>(await apiFetch(`${API_BASE}/${id}/signatures`))
+      ),
+    [run]
+  );
+
+  const diffDocument = useCallback(
+    (id: string, compareVersion?: number, otherId?: string) =>
+      run(async () => {
+        const params = new URLSearchParams();
+        if (compareVersion) params.set('compareVersion', String(compareVersion));
+        if (otherId) params.set('otherId', otherId);
+        return parseJson<DocumentDiffResponse>(
+          await apiFetch(`${API_BASE}/${id}/diff?${params.toString()}`)
+        );
+      }),
+    [run]
+  );
+
+  const runPipeline = useCallback(
+    (id: string, steps: PipelineStepRequest[]) =>
+      run(async () =>
+        parseJson<PipelineResponse>(
+          await apiFetch(`${API_BASE}/${id}/pipeline`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ steps }),
+          })
+        )
+      ),
+    [run]
+  );
+
   const clearError = useCallback(() => setError(null), []);
 
   return useMemo(
@@ -562,6 +636,11 @@ export function usePdfEngine() {
       listEmbeddedImages,
       replaceEmbeddedImage,
       extractText,
+      uploadOfficeFile,
+      certifyPdf,
+      getSignatures,
+      diffDocument,
+      runPipeline,
     }),
     [
       busy,
@@ -599,6 +678,11 @@ export function usePdfEngine() {
       listEmbeddedImages,
       replaceEmbeddedImage,
       extractText,
+      uploadOfficeFile,
+      certifyPdf,
+      getSignatures,
+      diffDocument,
+      runPipeline,
     ]
   );
 }

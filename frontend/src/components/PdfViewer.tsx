@@ -186,7 +186,7 @@ export function PdfViewer({
     if (tool === 'crop') return 'Drag a rectangle on the page to set the new CropBox';
     if (tool === 'sign' || tool === 'add-image') {
       return pendingStamp
-        ? `Click anywhere on the page to position your ${pendingStamp.label}`
+        ? `Click to place your ${pendingStamp.label}, drag it to reposition or resize, then click Stamp`
         : 'Choose a signature or image to place';
     }
     return 'Preview mode — pick a tool above to edit, sign, highlight, or redact';

@@ -14,6 +14,12 @@ spec:
       app.kubernetes.io/component: engine
   template:
     metadata:
+      {{- if .Values.engine.metrics.enabled }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/q/metrics"
+        prometheus.io/port: "8080"
+      {{- end }}
       labels:
         {{- include "pdf-studio.labels" . | nindent 8 }}
         app.kubernetes.io/component: engine
@@ -43,6 +49,8 @@ spec:
               value: {{ .Values.engine.env.postgresPassword | quote }}
             - name: REDIS_URL
               value: {{ .Values.engine.env.redisUrl | quote }}
+            - name: GOTENBERG_URL
+              value: {{ .Values.engine.env.gotenbergUrl | quote }}
           readinessProbe:
             httpGet:
               path: /q/health/ready
