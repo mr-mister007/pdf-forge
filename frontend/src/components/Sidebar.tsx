@@ -10,6 +10,7 @@ import {
   Plus,
   ScanText,
   Scissors,
+  Settings,
   Sparkles,
   Sun,
   UserCheck,
@@ -30,6 +31,8 @@ interface SidebarProps {
   onToggleDarkMode: () => void;
   collapsed: boolean;
   onToggleCollapsed: () => void;
+  workspacesEnabled: boolean;
+  onOpenPreferences: () => void;
   workspaceUser: string;
   onChangeWorkspaceUser: (workspace: string) => void;
 }
@@ -45,6 +48,8 @@ export function Sidebar({
   onToggleDarkMode,
   collapsed,
   onToggleCollapsed,
+  workspacesEnabled,
+  onOpenPreferences,
   workspaceUser,
   onChangeWorkspaceUser,
 }: SidebarProps) {
@@ -55,7 +60,7 @@ export function Sidebar({
     badge?: number | string;
     disabled?: boolean;
   }[] = [
-    { id: 'workspace', label: 'Workspace', icon: LayoutGrid, badge: documents.length || undefined },
+    { id: 'workspace', label: 'My PDFs', icon: LayoutGrid, badge: documents.length || undefined },
     { id: 'editor', label: 'PDF Editor', icon: FileText, disabled: !activeDoc },
     {
       id: 'organizer',
@@ -65,7 +70,7 @@ export function Sidebar({
       disabled: !activeDoc,
     },
     { id: 'forms', label: 'Form Fields', icon: FileSpreadsheet, disabled: !activeDoc },
-    { id: 'tools', label: 'Tools & Convert', icon: ScanText, disabled: !activeDoc },
+    { id: 'tools', label: 'Tools & Convert', icon: ScanText },
   ];
 
   return (
@@ -211,6 +216,15 @@ export function Sidebar({
                   </button>
                 );
               })}
+              {!collapsed && documents.length > 8 && (
+                <button
+                  type="button"
+                  onClick={() => onSelectSection('workspace')}
+                  className="w-full text-left px-3 py-1.5 text-[11px] font-medium text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition"
+                >
+                  View all {documents.length} PDFs →
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -221,11 +235,14 @@ export function Sidebar({
           collapsed ? 'p-3' : 'p-4'
         } border-t border-neutral-100 dark:border-neutral-800/80 space-y-3`}
       >
-        {!collapsed && (
+        {!collapsed && workspacesEnabled && (
           <div className="space-y-1">
-            <label className="text-[10px] font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500 flex items-center gap-1 px-1">
+            <label
+              title="Type a folder name to keep separate sets of PDFs"
+              className="text-[10px] font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500 flex items-center gap-1 px-1"
+            >
               <UserCheck className="w-3 h-3" />
-              Workspace
+              Folder / Workspace
             </label>
             <input
               type="text"
@@ -239,14 +256,25 @@ export function Sidebar({
         )}
 
         {collapsed ? (
-          <button
-            type="button"
-            onClick={onToggleDarkMode}
-            title={darkMode ? 'Switch to Light mode' : 'Switch to Dark mode'}
-            className="w-full flex items-center justify-center p-2 rounded-xl bg-neutral-100 dark:bg-[#0F1115] border border-neutral-200/70 dark:border-neutral-800 text-neutral-700 dark:text-neutral-200 hover:opacity-90 transition"
-          >
-            {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={onToggleDarkMode}
+              title={darkMode ? 'Switch to Light mode' : 'Switch to Dark mode'}
+              className="w-full flex items-center justify-center p-2 rounded-xl bg-neutral-100 dark:bg-[#0F1115] border border-neutral-200/70 dark:border-neutral-800 text-neutral-700 dark:text-neutral-200 hover:opacity-90 transition"
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenPreferences}
+              title="Preferences"
+              aria-label="Preferences"
+              className="w-full flex items-center justify-center p-2 rounded-xl text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </div>
         ) : (
           <div className="flex items-center justify-between bg-neutral-100 dark:bg-[#0F1115] p-1 rounded-xl border border-neutral-200/70 dark:border-neutral-800">
             <button
@@ -278,26 +306,39 @@ export function Sidebar({
 
         <div
           className={`flex items-center ${
-            collapsed ? 'justify-center' : 'gap-2.5 px-1.5 py-1'
+            collapsed ? 'justify-center' : 'justify-between gap-2 px-1.5 py-1'
           }`}
-          title={collapsed ? 'SAMBox Engine • Apache-2.0 Ready' : undefined}
+          title={collapsed ? 'PDF Engine Ready Locally' : undefined}
         >
-          <div className="relative w-8 h-8 rounded-full bg-[#F5F4EC] dark:bg-[#1E2028] border border-neutral-200 dark:border-neutral-700 flex items-center justify-center shrink-0">
-            <Sparkles className="w-3.5 h-3.5 text-neutral-700 dark:text-amber-300" />
-            {collapsed && (
-              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#14161B]" />
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="relative w-8 h-8 rounded-full bg-[#F5F4EC] dark:bg-[#1E2028] border border-neutral-200 dark:border-neutral-700 flex items-center justify-center shrink-0">
+              <Sparkles className="w-3.5 h-3.5 text-neutral-700 dark:text-amber-300" />
+              {collapsed && (
+                <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#14161B]" />
+              )}
+            </div>
+            {!collapsed && (
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-neutral-900 dark:text-neutral-100 truncate">
+                  PDF Engine
+                </div>
+                <div className="text-[11px] text-neutral-400 dark:text-neutral-500 flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  Ready Locally
+                </div>
+              </div>
             )}
           </div>
           {!collapsed && (
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-neutral-900 dark:text-neutral-100 truncate">
-                SAMBox Engine
-              </div>
-              <div className="text-[11px] text-neutral-400 dark:text-neutral-500 flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                Apache-2.0 Ready
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={onOpenPreferences}
+              title="Preferences & Optional Workspaces"
+              aria-label="Preferences"
+              className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition shrink-0"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
           )}
         </div>
       </div>

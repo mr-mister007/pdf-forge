@@ -23,7 +23,6 @@ import {
   Loader2,
   Lock,
   Minimize2,
-  Moon,
   Play,
   Plus,
   RotateCcw,
@@ -31,10 +30,11 @@ import {
   ScanText,
   Scissors,
   Search,
+  Settings,
   Shield,
   ShieldCheck,
+  Sparkles,
   Stamp,
-  Sun,
   Trash2,
   Undo2,
   Unlock,
@@ -139,7 +139,17 @@ export function App() {
   const [convertFormat, setConvertFormat] = useState<'html' | 'markdown' | 'text'>('markdown');
   const [convertContent, setConvertContent] = useState('# Project Summary\n\nGenerated directly inside PDF Studio.');
 
-  const [workspaceUser, setWorkspaceUser] = useState<string>(() => getActiveWorkspace());
+  const [workspacesEnabled, setWorkspacesEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return localStorage.getItem('pdfstudio-workspaces-enabled') === 'true';
+  });
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [workspaceUser, setWorkspaceUser] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'default';
+    return localStorage.getItem('pdfstudio-workspaces-enabled') === 'true'
+      ? getActiveWorkspace()
+      : 'default';
+  });
   const [secUserPw, setSecUserPw] = useState('');
   const [secOwnerPw, setSecOwnerPw] = useState('');
   const [secAllowPrint, setSecAllowPrint] = useState(true);
@@ -192,6 +202,10 @@ export function App() {
   const [pipeProtectEnabled, setPipeProtectEnabled] = useState(false);
   const [pipeProtectPassword, setPipeProtectPassword] = useState('');
 
+  const [toolCategory, setToolCategory] = useState<'all' | 'convert' | 'protect' | 'optimize' | 'batch'>('all');
+  const [splitModalOpen, setSplitModalOpen] = useState(false);
+  const [splitModalRange, setSplitModalRange] = useState('1');
+
   const [notice, setNotice] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
 
@@ -242,6 +256,13 @@ export function App() {
   useEffect(() => {
     localStorage.setItem('pdfstudio-sidebar-collapsed', String(sidebarCollapsed));
   }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    localStorage.setItem('pdfstudio-workspaces-enabled', String(workspacesEnabled));
+    if (!workspacesEnabled) {
+      setActiveWorkspace('default');
+    }
+  }, [workspacesEnabled]);
 
   useEffect(() => {
     if (!notice) return;
@@ -476,14 +497,110 @@ export function App() {
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setWarnings([]);
+    const list = Array.from(files);
+    const pdfFiles: File[] = [];
+    const officeFiles: File[] = [];
+    const imageFiles: File[] = [];
+
+    for (const file of list) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+        pdfFiles.push(file);
+      } else if (
+        /\.(png|jpe?g)$/i.test(lower) ||
+        file.type === 'image/png' ||
+        file.type === 'image/jpeg'
+      ) {
+        imageFiles.push(file);
+      } else if (/\.(docx|xlsx|pptx|odt|ods|odp|rtf|csv|html?|md|txt)$/i.test(lower)) {
+        officeFiles.push(file);
+      } else {
+        pdfFiles.push(file);
+      }
+    }
+
     let latest: DocumentInfo | null = null;
-    for (const file of Array.from(files)) {
+    for (const file of pdfFiles) {
       latest = await engine.uploadPdf(file);
     }
+    for (const file of officeFiles) {
+      latest = await engine.uploadOfficeFile(file);
+    }
+    if (imageFiles.length > 0) {
+      const dataUrls = await Promise.all(
+        imageFiles.map(
+          (file) =>
+            new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+              reader.readAsDataURL(file);
+            })
+        )
+      );
+      latest = await engine.imagesToPdf(
+        imageFiles.length === 1 ? `${imageFiles[0].name.replace(/\.[^.]+$/, '')}.pdf` : 'images-combined.pdf',
+        dataUrls
+      );
+    }
+
     if (latest) {
       openDocument(latest);
-      setNotice(`Loaded ${latest.filename} (${latest.pageCount} pages)`);
+      setNotice(`Loaded ${latest.filename} (${latest.pageCount} page${latest.pageCount === 1 ? '' : 's'})`);
     }
+    await refreshDocList();
+  };
+
+  const handleCreateSamplePdf = async () => {
+    const sampleMarkdown = [
+      '# Welcome to PDF Studio',
+      '',
+      'Use this 2-page sample guide to try every tool in PDF Studio without hunting for a file.',
+      '',
+      '## 1. Edit & Annotate in Place',
+      '- Edit Text: Click any line of text in the PDF Editor to update wording or fix typos.',
+      '- Add Text: Switch to Text mode and click anywhere on a blank spot to type.',
+      '- Highlight: Drag across important sentences to add color highlights.',
+      '- Redact: Drag across sensitive details to permanently black them out.',
+      '',
+      '## 2. Sign & Place Images',
+      '- Click Sign to draw, type, or upload your signature.',
+      '- Click anywhere on the page to drop it, drag the box to move it, or pull the corner dot to resize.',
+      '- Click Stamp to save the signature onto the page cleanly.',
+      '',
+      '## 3. Organize, Split & Merge',
+      '- Open Split & Merge from the left sidebar to reorder, rotate, or remove pages.',
+      '- Use Extract in the top header to pull specific pages into a separate PDF.',
+      '- Use Merge to combine multiple documents in any order you choose.',
+      '',
+      '## 4. Protect & Convert',
+      '- Use Tools & Convert to lock any PDF with a password, compress large files, run OCR on scans,',
+      '  add watermarks or page numbers, compare changes, or turn Word/Markdown/images into PDFs.',
+      '',
+      '## Quick Checklist Before Sharing',
+      '1. Review every page using the left page thumbnails or arrow keys.',
+      '2. Verify sensitive text is permanently redacted rather than covered with shapes.',
+      '3. Add page numbers or a watermark stamp for drafts and external copies.',
+      '4. Compress oversized scanned documents for fast email attachments.',
+      '5. Add a password or digital signature certificate when sending confidential agreements.',
+      '6. Use Undo (Ctrl/Cmd+Z) at any time if you want to step back to the previous version.',
+      '',
+      '## Page 2 — Multi-Page Practice Area',
+      '',
+      'This second page makes it easy to test multi-page features right away:',
+      '- Click page thumbnails on the left (or use Left/Right arrow keys) to jump between pages.',
+      '- Click Extract in the header and choose "Second half (2-2)" to save just Page 2.',
+      '- Open Split & Merge to rotate Page 2 or move it ahead of Page 1.',
+      '- Try adding a signature or highlight here on Page 2, then press Ctrl/Cmd+Z to undo.',
+      '',
+      'Sample Reference Notes:',
+      '- Workspace folders keep separate document sets isolated (for example: work, personal, drafts).',
+      '- Dark and Light appearance can be switched anytime from the bottom of the left sidebar.',
+      '- All document processing runs locally inside your self-hosted PDF Studio stack.',
+    ].join('\n');
+    const created = await engine.convertToPdf('welcome-guide.pdf', sampleMarkdown, 'markdown');
+    openDocument(created);
+    setNotice(`Created sample PDF (${created.pageCount} pages) — ready to edit!`);
     await refreshDocList();
   };
 
@@ -695,17 +812,23 @@ export function App() {
     } else if (splitRangeInput.trim()) {
       payload = { ranges: splitRangeInput.trim() };
     } else {
-      const input = window.prompt(
-        `Enter page ranges to extract (1-${activeDoc.pageCount}), e.g. "1-2,4":`,
-        `${currentPage}`
-      );
-      if (!input) return;
-      payload = { ranges: input };
+      setSplitModalRange(`${currentPage}`);
+      setSplitModalOpen(true);
+      return;
     }
     const splitDoc = await engine.splitPdf(activeDoc.id, payload);
     openDocument(splitDoc);
     setSplitRangeInput('');
-    setNotice(`Created ${splitDoc.filename} (${splitDoc.pageCount} pages)`);
+    setNotice(`Extracted ${splitDoc.filename} (${splitDoc.pageCount} pages)`);
+    await refreshDocList();
+  };
+
+  const handleConfirmSplitModal = async () => {
+    if (!activeDoc || !splitModalRange.trim()) return;
+    const splitDoc = await engine.splitPdf(activeDoc.id, { ranges: splitModalRange.trim() });
+    setSplitModalOpen(false);
+    openDocument(splitDoc);
+    setNotice(`Extracted ${splitDoc.filename} (${splitDoc.pageCount} pages)`);
     await refreshDocList();
   };
 
@@ -755,7 +878,7 @@ export function App() {
       setPdfProxy(null);
       setSection('workspace');
     }
-    setNotice('Document removed from workspace');
+    setNotice('Removed document');
     await refreshDocList();
   };
 
@@ -766,6 +889,24 @@ export function App() {
     setPdfProxy(null);
     setSection('workspace');
     void refreshDocList();
+  };
+
+  const handleToggleWorkspacesEnabled = () => {
+    setWorkspacesEnabled((prev) => {
+      const next = !prev;
+      if (!next) {
+        setWorkspaceUser('default');
+        setActiveWorkspace('default');
+        setActiveDoc(null);
+        setPdfProxy(null);
+        setSection('workspace');
+        void refreshDocList();
+        setNotice('Switched to single default document list');
+      } else {
+        setNotice('Multi-folder workspaces enabled in sidebar');
+      }
+      return next;
+    });
   };
 
   const handleProtectPdf = async () => {
@@ -925,7 +1066,7 @@ export function App() {
     );
     return [
       { title: 'Uploaded', docs: fresh },
-      { title: 'Edited & OCR', docs: edited },
+      { title: 'Edited & Processed', docs: edited },
       { title: 'Split & Merged', docs: derived },
     ];
   }, [filteredDocs]);
@@ -935,7 +1076,7 @@ export function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept="application/pdf"
+        accept=".pdf,.docx,.xlsx,.pptx,.odt,.ods,.odp,.rtf,.csv,.html,.htm,.md,.txt,.png,.jpg,.jpeg,application/pdf"
         multiple
         className="hidden"
         onChange={(e) => {
@@ -1006,34 +1147,54 @@ export function App() {
         onToggleDarkMode={() => setDarkMode((d) => !d)}
         collapsed={sidebarCollapsed}
         onToggleCollapsed={() => setSidebarCollapsed((c) => !c)}
+        workspacesEnabled={workspacesEnabled}
+        onOpenPreferences={() => setPreferencesOpen(true)}
         workspaceUser={workspaceUser}
         onChangeWorkspaceUser={handleChangeWorkspaceUser}
       />
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Top Header Bar */}
-        <header className="h-16 bg-white dark:bg-[#14161B] border-b border-neutral-200/80 dark:border-neutral-800/90 px-6 flex items-center justify-between gap-4 shrink-0 transition-colors">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                section === 'editor' && tool === 'edit-text'
-                  ? 'Highlight text on current page...'
-                  : 'Search documents...'
-              }
-              className="w-full pl-9 pr-8 py-2 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-transparent focus:border-neutral-200 dark:focus:border-neutral-700 focus:bg-white dark:focus:bg-[#1A1C22] text-xs text-neutral-900 dark:text-white placeholder:text-neutral-400 dark:placeholder:text-neutral-500 outline-none transition"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+        <header className="h-16 bg-white dark:bg-[#14161B] border-b border-neutral-200/80 dark:border-neutral-800/90 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 transition-colors">
+          <div className="flex items-center gap-2.5 flex-1 min-w-0">
+            <div className="relative flex-1 min-w-[160px] max-w-xs">
+              <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  section === 'editor' && tool === 'edit-text'
+                    ? 'Find & highlight text on this page...'
+                    : 'Search PDFs...'
+                }
+                className="w-full pl-9 pr-8 py-2 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-transparent focus:border-neutral-200 dark:focus:border-neutral-700 focus:bg-white dark:focus:bg-[#1A1C22] text-xs text-neutral-900 dark:text-white placeholder:text-neutral-400 dark:placeholder:text-neutral-500 outline-none transition"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {activeDoc && (
+              <div
+                data-testid="active-doc-pill"
+                title={`${activeDoc.filename} — Version ${activeDoc.version}, ${activeDoc.pageCount} page(s)`}
+                className="hidden sm:inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200/70 dark:border-neutral-800 text-xs min-w-0 max-w-[230px] shrink"
               >
-                <X className="w-3.5 h-3.5" />
-              </button>
+                <FileText className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                <span className="font-medium text-neutral-800 dark:text-neutral-200 truncate">
+                  {activeDoc.filename}
+                </span>
+                <span className="text-[10px] font-mono text-neutral-400 shrink-0">
+                  v{activeDoc.version} · {activeDoc.pageCount}p
+                </span>
+              </div>
             )}
           </div>
 
@@ -1044,7 +1205,7 @@ export function App() {
                   type="button"
                   disabled={engine.busy || !activeDoc.canUndo}
                   onClick={() => void handleUndo()}
-                  title="Undo last document change (Ctrl/Cmd+Z)"
+                  title="Undo last change (Ctrl/Cmd+Z)"
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-35 transition"
                 >
                   <Undo2 className="w-3.5 h-3.5" />
@@ -1054,10 +1215,11 @@ export function App() {
                   type="button"
                   disabled={engine.busy}
                   onClick={() => void handleSplit()}
+                  title="Extract specific pages into a new PDF"
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-35 transition"
                 >
                   <Scissors className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Split</span>
+                  <span className="hidden sm:inline">Extract</span>
                 </button>
                 <button
                   type="button"
@@ -1066,6 +1228,7 @@ export function App() {
                     setMergeSelection(activeDoc ? [activeDoc.id] : []);
                     setMergeOpen(true);
                   }}
+                  title="Combine multiple PDFs"
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-35 transition"
                 >
                   <Layers className="w-3.5 h-3.5" />
@@ -1074,6 +1237,7 @@ export function App() {
                 <a
                   href={`/api/documents/${activeDoc.id}/file?v=${activeDoc.version}&workspace=${encodeURIComponent(workspaceUser || 'default')}`}
                   download={activeDoc.filename}
+                  title="Download current PDF"
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -1084,34 +1248,44 @@ export function App() {
 
             <button
               type="button"
-              onClick={() => setDarkMode((d) => !d)}
-              title={darkMode ? 'Switch to Light mode' : 'Switch to Dark mode'}
-              className="p-2 rounded-xl border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition"
-            >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
               onClick={() => fileInputRef.current?.click()}
+              title="Upload PDF, Word, Excel, PowerPoint, Markdown, or images"
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 shadow-xs transition"
             >
               <Plus className="w-3.5 h-3.5" />
-              Upload PDF
+              Upload
             </button>
           </div>
         </header>
 
-        {/* Inline alert strip for active processing, background jobs, errors, or layout warnings */}
+        {/* Inline alert strip for active processing, background jobs, locked docs, errors, or layout warnings */}
         {(engine.busy ||
           (activeJob && (activeJob.status === 'PENDING' || activeJob.status === 'RUNNING')) ||
+          (activeDoc?.encrypted && section !== 'tools') ||
           engine.error ||
           warnings.length > 0) && (
           <div className="border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#14161B] px-6 py-2 flex flex-wrap items-center gap-4 text-xs shrink-0">
             {engine.busy && (
               <span className="inline-flex items-center gap-1.5 text-neutral-800 dark:text-neutral-100 font-medium">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Processing PDF...
+                Working on your PDF...
+              </span>
+            )}
+            {activeDoc?.encrypted && section !== 'tools' && (
+              <span className="inline-flex items-center gap-2 text-amber-700 dark:text-amber-300 font-medium">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                This PDF is password-protected.
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolCategory('protect');
+                    setSection('tools');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-500 text-white text-[11px] font-medium hover:bg-amber-600 transition"
+                >
+                  <Unlock className="w-3 h-3" />
+                  Unlock PDF
+                </button>
               </span>
             )}
             {activeJob && (activeJob.status === 'PENDING' || activeJob.status === 'RUNNING') && (
@@ -1427,17 +1601,20 @@ export function App() {
               <div className="flex items-center justify-between">
                 <div>
                   <h1 className="text-lg font-semibold text-neutral-900 dark:text-white">
-                    PDF Form Fields
+                    Fill Form Fields
                   </h1>
                   <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                    Inspect, populate, and optionally flatten AcroForm fields in {activeDoc.filename}.
+                    Fill out interactive form fields in {activeDoc.filename} and save a clean copy.
                   </p>
                 </div>
                 <FileSpreadsheet className="w-5 h-5 text-neutral-400" />
               </div>
               {formFields.length === 0 ? (
-                <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-8 text-center text-xs text-neutral-500 dark:text-neutral-400">
-                  No AcroForm fields detected in this document.
+                <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-8 text-center text-xs text-neutral-500 dark:text-neutral-400 space-y-2">
+                  <div>No fillable form fields found in this PDF.</div>
+                  <div className="text-[11px] text-neutral-400">
+                    Tip: You can still type anywhere on the page using Add Text in the PDF Editor.
+                  </div>
                 </div>
               ) : (
                 <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-5 space-y-4">
@@ -1483,777 +1660,941 @@ export function App() {
               )}
             </div>
           </main>
-        ) : section === 'tools' && activeDoc ? (
+        ) : section === 'tools' ? (
           <main className="flex-1 overflow-y-auto p-6 bg-neutral-50/40 dark:bg-[#0F1115]">
-            <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                    Tesseract OCR
-                  </h2>
-                  <ScanText className="w-4 h-4 text-neutral-400" />
-                </div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Renders scanned pages with SAMBox and embeds an invisible searchable text layer using Tesseract 5.
-                </p>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={ocrLanguage}
-                    onChange={(e) => setOcrLanguage(e.target.value)}
-                    placeholder="eng"
-                    className="w-24 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  />
-                  <button
-                    type="button"
-                    disabled={engine.busy}
-                    onClick={() => void handleOcr()}
-                    className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
-                  >
-                    Run OCR on {activeDoc.pageCount} page(s)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={engine.busy || activeJob !== null}
-                    onClick={() => void handleEnqueueOcr()}
-                    className="px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-xs font-medium text-neutral-700 dark:text-neutral-200 disabled:opacity-40"
-                  >
-                    Queue Async
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                    Stream & Image Compression
-                  </h2>
-                  <Minimize2 className="w-4 h-4 text-neutral-400" />
-                </div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Downsamples oversized images to JPEG and rewrites cross-reference tables & object streams with Flate compression.
-                </p>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={engine.busy}
-                    onClick={() => void handleCompress()}
-                    className="px-4 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-xs font-medium text-neutral-900 dark:text-white disabled:opacity-40"
-                  >
-                    Compress ({(activeDoc.sizeBytes / 1024).toFixed(1)} KB)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={engine.busy || activeJob !== null}
-                    onClick={() => void handleEnqueueCompress()}
-                    className="px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-xs font-medium text-neutral-700 dark:text-neutral-200 disabled:opacity-40"
-                  >
-                    Queue Async
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                    Watermark
-                  </h2>
-                  <Stamp className="w-4 h-4 text-neutral-400" />
-                </div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Stamp a translucent diagonal text watermark across all pages of {activeDoc.filename}.
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    value={wmText}
-                    onChange={(e) => setWmText(e.target.value)}
-                    placeholder="CONFIDENTIAL"
-                    className="col-span-2 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  />
-                  <input
-                    type="number"
-                    min={-90}
-                    max={90}
-                    value={wmAngle}
-                    onChange={(e) => setWmAngle(Number(e.target.value))}
-                    title="Rotation angle (degrees)"
-                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <label className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
-                    Opacity
-                    <input
-                      type="range"
-                      min={0.08}
-                      max={0.7}
-                      step={0.02}
-                      value={wmOpacity}
-                      onChange={(e) => setWmOpacity(Number(e.target.value))}
-                      className="w-24"
-                    />
-                  </label>
-                  <input
-                    type="color"
-                    value={wmColor}
-                    onChange={(e) => setWmColor(e.target.value)}
-                    className="w-7 h-7 rounded border border-neutral-200 dark:border-neutral-700 cursor-pointer"
-                  />
-                  <button
-                    type="button"
-                    disabled={engine.busy || !wmText.trim()}
-                    onClick={() => void handleWatermark()}
-                    className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
-                  >
-                    Apply Watermark
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                    Bates & Page Numbering
-                  </h2>
-                  <Hash className="w-4 h-4 text-neutral-400" />
-                </div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Add sequential Bates IDs (or leave prefix blank for &ldquo;Page X of Y&rdquo;) in page margins.
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    value={batesPrefix}
-                    onChange={(e) => setBatesPrefix(e.target.value)}
-                    placeholder="Prefix (e.g. DOC-)"
-                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    value={batesStart}
-                    onChange={(e) => setBatesStart(Number(e.target.value))}
-                    title="Start number"
-                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  />
-                  <select
-                    value={batesPos}
-                    onChange={(e) => setBatesPos(e.target.value)}
-                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-2 py-2 text-xs text-neutral-900 dark:text-white"
-                  >
-                    <option value="bottom-right">Bottom Right</option>
-                    <option value="bottom-center">Bottom Center</option>
-                    <option value="bottom-left">Bottom Left</option>
-                    <option value="top-right">Top Right</option>
-                    <option value="top-center">Top Center</option>
-                    <option value="top-left">Top Left</option>
-                  </select>
-                </div>
-                <button
-                  type="button"
-                  disabled={engine.busy}
-                  onClick={() => void handleBates()}
-                  className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
-                >
-                  Stamp Numbering
-                </button>
-              </div>
-
-              <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <FileImage className="w-4 h-4 text-neutral-400" />
-                    <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                      Export Pages as Images (ZIP)
-                    </h2>
-                  </div>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                    Render all {activeDoc.pageCount} page(s) to PNG or JPEG images packaged in a ZIP archive.
+            <div className="max-w-5xl mx-auto space-y-5">
+              {/* Tools & Convert Header + Category Tabs */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-lg font-semibold text-neutral-900 dark:text-white">
+                    Tools &amp; Convert
+                  </h1>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                    {activeDoc
+                      ? `Working on ${activeDoc.filename} (${activeDoc.pageCount} page${activeDoc.pageCount === 1 ? '' : 's'})`
+                      : 'Create a PDF from text, Office docs, or images — or open a PDF to optimize & protect it'}
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={exportFormat}
-                    onChange={(e) => setExportFormat(e.target.value as 'png' | 'jpg')}
-                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  >
-                    <option value="png">PNG</option>
-                    <option value="jpg">JPEG</option>
-                  </select>
-                  <select
-                    value={exportDpi}
-                    onChange={(e) => setExportDpi(Number(e.target.value))}
-                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  >
-                    <option value={100}>100 DPI</option>
-                    <option value={150}>150 DPI</option>
-                    <option value={200}>200 DPI</option>
-                    <option value={300}>300 DPI</option>
-                  </select>
-                  <a
-                    href={`/api/documents/${activeDoc.id}/export-images?format=${exportFormat}&dpi=${exportDpi}&workspace=${encodeURIComponent(workspaceUser || 'default')}`}
-                    download
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Download ZIP
-                  </a>
-                </div>
-              </div>
 
-              <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <Code2 className="w-4 h-4 text-neutral-400" />
-                    <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                      HTML, Markdown & Text → PDF
-                    </h2>
-                  </div>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                    Convert raw HTML, Markdown headings/lists, or plain text directly into a multi-page A4 PDF in your workspace.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setConvertOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950"
-                >
-                  <Code2 className="w-3.5 h-3.5" />
-                  Create PDF from Text
-                </button>
-              </div>
-
-              {/* PDF Security (AES-256 Encryption & Unlock) */}
-              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
-                    <Shield className="w-4 h-4 text-neutral-400" />
-                    PDF Security (AES-256)
-                  </h2>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
-                      activeDoc.encrypted
-                        ? 'bg-amber-500/15 text-amber-500'
-                        : 'bg-emerald-500/15 text-emerald-500'
-                    }`}
-                  >
-                    {activeDoc.encrypted ? 'Locked' : 'Unlocked'}
-                  </span>
-                </div>
-                {activeDoc.encrypted ? (
-                  <div className="space-y-3">
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                      Enter the user or owner password to remove encryption and re-enable editing &amp; preview.
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="password"
-                        value={unlockPw}
-                        onChange={(e) => setUnlockPw(e.target.value)}
-                        placeholder="Document password"
-                        className="flex-1 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                      />
-                      <button
-                        type="button"
-                        disabled={engine.busy || !unlockPw}
-                        onClick={() => void handleUnlockPdf()}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
-                      >
-                        <Unlock className="w-3.5 h-3.5" />
-                        Unlock
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                      Encrypt with AES-256 standard security and restrict printing, copying, or editing.
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <input
-                        type="password"
-                        value={secUserPw}
-                        onChange={(e) => setSecUserPw(e.target.value)}
-                        placeholder="User open password"
-                        className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                      />
-                      <input
-                        type="password"
-                        value={secOwnerPw}
-                        onChange={(e) => setSecOwnerPw(e.target.value)}
-                        placeholder="Owner password (optional)"
-                        className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-600 dark:text-neutral-300">
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={secAllowPrint}
-                          onChange={(e) => setSecAllowPrint(e.target.checked)}
-                        />
-                        Allow Print
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={secAllowCopy}
-                          onChange={(e) => setSecAllowCopy(e.target.checked)}
-                        />
-                        Allow Copy
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={secAllowModify}
-                          onChange={(e) => setSecAllowModify(e.target.checked)}
-                        />
-                        Allow Edit
-                      </label>
-                    </div>
+                <div className="flex flex-wrap items-center gap-1 bg-white dark:bg-[#14161B] p-1 rounded-xl border border-neutral-200 dark:border-neutral-800">
+                  {(
+                    [
+                      { id: 'all', label: 'All Tools' },
+                      { id: 'convert', label: 'Create & Export' },
+                      { id: 'optimize', label: 'Optimize & Stamp' },
+                      { id: 'protect', label: 'Protect & Sign' },
+                      { id: 'batch', label: 'Compare & Batch' },
+                    ] as const
+                  ).map((cat) => (
                     <button
+                      key={cat.id}
                       type="button"
-                      disabled={engine.busy || (!secUserPw && !secOwnerPw)}
-                      onClick={() => void handleProtectPdf()}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                      onClick={() => setToolCategory(cat.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                        toolCategory === cat.id
+                          ? 'bg-[#1C1D20] dark:bg-white text-white dark:text-neutral-950 shadow-xs'
+                          : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                      }`}
                     >
-                      <Lock className="w-3.5 h-3.5" />
-                      Protect PDF
+                      {cat.label}
                     </button>
-                  </div>
-                )}
+                  ))}
+                </div>
               </div>
 
-              {/* PDF -> Text / Markdown Export */}
-              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                    Extract Text &amp; Markdown
-                  </h2>
-                  <FileText className="w-4 h-4 text-neutral-400" />
+              {!activeDoc ? (
+                <div className="space-y-5">
+                  <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 flex flex-wrap items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                        No PDF currently open
+                      </h2>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                        Create a new PDF below, upload a file, or try our sample PDF to unlock document tools like OCR, Compress, Watermark, and Password Lock.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white text-white dark:text-neutral-950 text-xs font-medium hover:opacity-90"
+                      >
+                        <UploadCloud className="w-3.5 h-3.5" />
+                        Upload File
+                      </button>
+                      <button
+                        type="button"
+                        disabled={engine.busy}
+                        onClick={() => void handleCreateSamplePdf()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Try Sample PDF
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                    <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-3">
+                      <FileSpreadsheet className="w-5 h-5 text-neutral-500" />
+                      <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                        Office Docs → PDF
+                      </h3>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                        Convert Word (.docx), Excel (.xlsx), PowerPoint (.pptx), or OpenDocument files to PDF.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => officeInputRef.current?.click()}
+                        className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white text-white dark:text-neutral-950 text-xs font-medium hover:opacity-90"
+                      >
+                        Choose Office File
+                      </button>
+                    </div>
+
+                    <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-3">
+                      <Code2 className="w-5 h-5 text-neutral-500" />
+                      <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                        Text, Markdown &amp; HTML → PDF
+                      </h3>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                        Write or paste formatted text, Markdown, or HTML and turn it into a clean multi-page PDF.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setConvertOpen(true)}
+                        className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white text-white dark:text-neutral-950 text-xs font-medium hover:opacity-90"
+                      >
+                        Create PDF from Text
+                      </button>
+                    </div>
+
+                    <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-3">
+                      <FileImage className="w-5 h-5 text-neutral-500" />
+                      <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                        Images → PDF
+                      </h3>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                        Combine one or more PNG or JPEG photos into a single PDF document.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => imagesToPdfInputRef.current?.click()}
+                        className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white text-white dark:text-neutral-950 text-xs font-medium hover:opacity-90"
+                      >
+                        Pick Images
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Extract clean UTF-8 text or structured Markdown headings from {activeDoc.filename}.
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={extractedFormat}
-                    onChange={(e) => setExtractedFormat(e.target.value as 'text' | 'markdown')}
-                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  >
-                    <option value="markdown">Markdown (.md)</option>
-                    <option value="text">Plain Text (.txt)</option>
-                  </select>
-                  <button
-                    type="button"
-                    disabled={engine.busy || activeDoc.encrypted}
-                    onClick={() => void handleExtractText(extractedFormat)}
-                    className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
-                  >
-                    Extract Text
-                  </button>
-                  {extractedContent !== null && (
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  {(toolCategory === 'all' || toolCategory === 'optimize') && (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard.writeText(extractedContent);
-                          setNotice('Copied extracted text to clipboard');
-                        }}
-                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        Copy
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDownloadExtractedText}
-                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        Save
-                      </button>
-                    </>
-                  )}
-                </div>
-                {extractedContent !== null && (
-                  <pre className="max-h-36 overflow-y-auto rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 p-3 text-[11px] font-mono text-neutral-700 dark:text-neutral-300 whitespace-pre-wrap">
-                    {extractedContent}
-                  </pre>
-                )}
-              </div>
+                      <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                            Make Scanned PDF Searchable (OCR)
+                          </h2>
+                          <ScanText className="w-4 h-4 text-neutral-400" />
+                        </div>
+                        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          Recognize text on scanned pages or images so you can select, search, and copy words.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={ocrLanguage}
+                            onChange={(e) => setOcrLanguage(e.target.value)}
+                            placeholder="eng"
+                            title="Language code (e.g. eng, fra, deu)"
+                            className="w-20 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={engine.busy}
+                            onClick={() => void handleOcr()}
+                            className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                          >
+                            Run OCR ({activeDoc.pageCount}p)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={engine.busy || activeJob !== null}
+                            onClick={() => void handleEnqueueOcr()}
+                            className="px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-xs font-medium text-neutral-700 dark:text-neutral-200 disabled:opacity-40"
+                          >
+                            Run in Background
+                          </button>
+                        </div>
+                      </div>
 
-              {/* Embedded Images Inspector & Replace */}
-              <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <ImageIcon className="w-4 h-4 text-neutral-400" />
-                    <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                      Embedded Images ({embeddedImages.length})
-                    </h2>
-                  </div>
-                  <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
-                    Swap any embedded XObject image in-place while preserving page layout
-                  </span>
-                </div>
-                {embeddedImages.length === 0 ? (
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                    {activeDoc.encrypted
-                      ? 'Unlock this PDF to inspect embedded images.'
-                      : 'No embedded raster images found in this document.'}
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {embeddedImages.map((img) => (
-                      <div
-                        key={`${img.pageNumber}-${img.resourceName}`}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          {img.previewDataUrl ? (
-                            <img
-                              src={img.previewDataUrl}
-                              alt={img.resourceName}
-                              className="w-11 h-11 rounded-lg object-cover border border-neutral-200 dark:border-neutral-700 shrink-0 bg-white"
+                      <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                            Shrink File Size (Compress)
+                          </h2>
+                          <Minimize2 className="w-4 h-4 text-neutral-400" />
+                        </div>
+                        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          Reduce PDF file size for faster email and sharing while keeping pages readable.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={engine.busy}
+                            onClick={() => void handleCompress()}
+                            className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                          >
+                            Compress ({(activeDoc.sizeBytes / 1024).toFixed(1)} KB)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={engine.busy || activeJob !== null}
+                            onClick={() => void handleEnqueueCompress()}
+                            className="px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-xs font-medium text-neutral-700 dark:text-neutral-200 disabled:opacity-40"
+                          >
+                            Run in Background
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                            Add Watermark
+                          </h2>
+                          <Stamp className="w-4 h-4 text-neutral-400" />
+                        </div>
+                        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          Place a diagonal text stamp (like &ldquo;CONFIDENTIAL&rdquo; or &ldquo;DRAFT&rdquo;) across every page.
+                        </p>
+                        <div className="grid grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={wmText}
+                            onChange={(e) => setWmText(e.target.value)}
+                            placeholder="CONFIDENTIAL"
+                            className="col-span-2 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          />
+                          <input
+                            type="number"
+                            min={-90}
+                            max={90}
+                            value={wmAngle}
+                            onChange={(e) => setWmAngle(Number(e.target.value))}
+                            title="Rotation angle (degrees)"
+                            className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <label className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
+                            Opacity
+                            <input
+                              type="range"
+                              min={0.08}
+                              max={0.7}
+                              step={0.02}
+                              value={wmOpacity}
+                              onChange={(e) => setWmOpacity(Number(e.target.value))}
+                              className="w-24"
                             />
-                          ) : (
-                            <div className="w-11 h-11 rounded-lg bg-neutral-200 dark:bg-neutral-800 flex items-center justify-center shrink-0">
-                              <ImageIcon className="w-4 h-4 text-neutral-400" />
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <div className="text-xs font-medium text-neutral-900 dark:text-white truncate">
-                              Page {img.pageNumber} · {img.resourceName}
-                            </div>
-                            <div className="text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
-                              {img.widthPx}×{img.heightPx}px
-                            </div>
-                          </div>
+                          </label>
+                          <input
+                            type="color"
+                            value={wmColor}
+                            onChange={(e) => setWmColor(e.target.value)}
+                            className="w-7 h-7 rounded border border-neutral-200 dark:border-neutral-700 cursor-pointer"
+                          />
+                          <button
+                            type="button"
+                            disabled={engine.busy || !wmText.trim()}
+                            onClick={() => void handleWatermark()}
+                            className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                          >
+                            Apply Watermark
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                            Page Numbers &amp; Labels
+                          </h2>
+                          <Hash className="w-4 h-4 text-neutral-400" />
+                        </div>
+                        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          Number every page automatically (leave prefix blank for &ldquo;Page 1 of {activeDoc.pageCount}&rdquo;).
+                        </p>
+                        <div className="grid grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={batesPrefix}
+                            onChange={(e) => setBatesPrefix(e.target.value)}
+                            placeholder="Prefix (optional)"
+                            className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            value={batesStart}
+                            onChange={(e) => setBatesStart(Number(e.target.value))}
+                            title="Start number"
+                            className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          />
+                          <select
+                            value={batesPos}
+                            onChange={(e) => setBatesPos(e.target.value)}
+                            className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-2 py-2 text-xs text-neutral-900 dark:text-white"
+                          >
+                            <option value="bottom-right">Bottom Right</option>
+                            <option value="bottom-center">Bottom Center</option>
+                            <option value="bottom-left">Bottom Left</option>
+                            <option value="top-right">Top Right</option>
+                            <option value="top-center">Top Center</option>
+                            <option value="top-left">Top Left</option>
+                          </select>
                         </div>
                         <button
                           type="button"
                           disabled={engine.busy}
-                          onClick={() => {
-                            setSwapTarget({
-                              pageNumber: img.pageNumber,
-                              resourceName: img.resourceName,
-                            });
-                            replaceImageInputRef.current?.click();
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#16181D] hover:bg-neutral-100 dark:hover:bg-neutral-800 text-[11px] font-medium text-neutral-800 dark:text-neutral-200 shrink-0 disabled:opacity-40"
+                          onClick={() => void handleBates()}
+                          className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
                         >
-                          Replace
+                          Add Page Numbers
                         </button>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Cryptographic PKCS#12 Signing & Verification */}
-              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-neutral-400" />
-                    Digital Certificate Signing (PKCS#12)
-                  </h2>
-                  <span className="text-[11px] font-mono text-neutral-400">
-                    {digitalSignatures.length} sig(s)
-                  </span>
-                </div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Embed an incremental CMS/PKCS#7 detached cryptographic signature. Upload a `.p12`/`.pfx` keystore or sign with an auto-generated workspace X.509 certificate.
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    value={certSignerName}
-                    onChange={(e) => setCertSignerName(e.target.value)}
-                    placeholder="Signer CN"
-                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  />
-                  <input
-                    type="text"
-                    value={certReason}
-                    onChange={(e) => setCertReason(e.target.value)}
-                    placeholder="Reason"
-                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  />
-                  <input
-                    type="text"
-                    value={certLocation}
-                    onChange={(e) => setCertLocation(e.target.value)}
-                    placeholder="Location"
-                    className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  />
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => p12InputRef.current?.click()}
-                    className="px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
-                  >
-                    {certP12Name ? `Cert: ${certP12Name}` : 'Upload .p12 (Optional)'}
-                  </button>
-                  {certP12Name && (
-                    <input
-                      type="password"
-                      value={certPassword}
-                      onChange={(e) => setCertPassword(e.target.value)}
-                      placeholder="Keystore passphrase"
-                      className="w-40 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                    />
+                    </>
                   )}
-                  <button
-                    type="button"
-                    disabled={engine.busy || activeDoc.encrypted}
-                    onClick={() => void handleCertifyPdf()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    Sign &amp; Certify
-                  </button>
-                </div>
-                {digitalSignatures.length > 0 && (
-                  <div className="space-y-2 pt-1">
-                    {digitalSignatures.map((sig) => (
-                      <div
-                        key={`${sig.fieldName}-${sig.signDate}`}
-                        className="flex items-center justify-between gap-2 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-neutral-900 dark:text-white truncate">
-                            {sig.signerName} · {sig.reason || 'Signed'}
+
+                  {(toolCategory === 'all' || toolCategory === 'convert') && (
+                    <>
+                      <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 flex flex-wrap items-center justify-between gap-4">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <FileImage className="w-4 h-4 text-neutral-400" />
+                            <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                              Export Pages as Images (ZIP)
+                            </h2>
                           </div>
-                          <div className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
-                            {sig.location} {sig.selfSigned ? '(Self-signed)' : '(CA-signed)'}
-                          </div>
+                          <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                            Save all {activeDoc.pageCount} page(s) as PNG or JPEG images in a single ZIP download.
+                          </p>
                         </div>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${
-                            sig.integrityVerified
-                              ? 'bg-emerald-500/15 text-emerald-500'
-                              : 'bg-rose-500/15 text-rose-500'
-                          }`}
-                        >
-                          {sig.integrityVerified ? 'Verified' : 'Tampered'}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={exportFormat}
+                            onChange={(e) => setExportFormat(e.target.value as 'png' | 'jpg')}
+                            className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          >
+                            <option value="png">PNG</option>
+                            <option value="jpg">JPEG</option>
+                          </select>
+                          <select
+                            value={exportDpi}
+                            onChange={(e) => setExportDpi(Number(e.target.value))}
+                            className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          >
+                            <option value={100}>100 DPI</option>
+                            <option value={150}>150 DPI</option>
+                            <option value={200}>200 DPI</option>
+                            <option value={300}>300 DPI</option>
+                          </select>
+                          <a
+                            href={`/api/documents/${activeDoc.id}/export-images?format=${exportFormat}&dpi=${exportDpi}&workspace=${encodeURIComponent(workspaceUser || 'default')}`}
+                            download
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Download ZIP
+                          </a>
+                        </div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
 
-              {/* Version & Document Visual Diff */}
-              <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
-                    <GitCompareArrows className="w-4 h-4 text-neutral-400" />
-                    Version &amp; Visual Diff
-                  </h2>
-                  <span className="text-[11px] font-mono text-neutral-400">
-                    Current v{activeDoc.version}
-                  </span>
-                </div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Compare against an earlier version or another workspace PDF with line-by-line text deltas and visual pixel highlights.
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={diffOtherId}
-                    onChange={(e) => setDiffOtherId(e.target.value)}
-                    className="flex-1 min-w-[140px] rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                  >
-                    <option value="">Compare against version of this PDF</option>
-                    {documents
-                      .filter((d) => d.id !== activeDoc.id && !d.encrypted)
-                      .map((d) => (
-                        <option key={d.id} value={d.id}>
-                          Other PDF: {d.filename}
-                        </option>
-                      ))}
-                  </select>
-                  {!diffOtherId && (
-                    <input
-                      type="number"
-                      min={1}
-                      max={Math.max(1, activeDoc.version)}
-                      value={diffCompareVer}
-                      onChange={(e) => setDiffCompareVer(Number(e.target.value))}
-                      title="Version number to compare against"
-                      className="w-20 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
-                    />
+                      <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 flex flex-wrap items-center justify-between gap-4">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <Code2 className="w-4 h-4 text-neutral-400" />
+                            <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                              Create PDF from Text, Office Docs, or Images
+                            </h2>
+                          </div>
+                          <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                            Convert Word/Excel/PowerPoint files, HTML/Markdown text, or photos into a new workspace PDF.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => officeInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5" />
+                            Office → PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => imagesToPdfInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                          >
+                            <FileImage className="w-3.5 h-3.5" />
+                            Images → PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConvertOpen(true)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950"
+                          >
+                            <Code2 className="w-3.5 h-3.5" />
+                            Text / HTML → PDF
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                            Copy or Export Text
+                          </h2>
+                          <FileText className="w-4 h-4 text-neutral-400" />
+                        </div>
+                        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          Pull clean plain text or formatted Markdown out of {activeDoc.filename}.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={extractedFormat}
+                            onChange={(e) => setExtractedFormat(e.target.value as 'text' | 'markdown')}
+                            className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          >
+                            <option value="markdown">Markdown (.md)</option>
+                            <option value="text">Plain Text (.txt)</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={engine.busy || activeDoc.encrypted}
+                            onClick={() => void handleExtractText(extractedFormat)}
+                            className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                          >
+                            Extract Text
+                          </button>
+                          {extractedContent !== null && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(extractedContent);
+                                  setNotice('Copied extracted text to clipboard');
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                Copy
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleDownloadExtractedText}
+                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                Save
+                              </button>
+                            </>
+                          )}
+                        </div>
+                        {extractedContent !== null && (
+                          <pre className="max-h-36 overflow-y-auto rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 p-3 text-[11px] font-mono text-neutral-700 dark:text-neutral-300 whitespace-pre-wrap">
+                            {extractedContent}
+                          </pre>
+                        )}
+                      </div>
+                    </>
                   )}
-                  <button
-                    type="button"
-                    disabled={engine.busy || activeDoc.encrypted}
-                    onClick={() => void handleRunDiff()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
-                  >
-                    <GitCompareArrows className="w-3.5 h-3.5" />
-                    Compare
-                  </button>
-                </div>
-                {diffResult && (
-                  <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
-                    {diffResult.pages.map((pg) => (
-                      <div
-                        key={pg.pageNumber}
-                        className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2"
-                      >
-                        <div className="flex items-center justify-between text-xs font-medium">
-                          <span>Page {pg.pageNumber}</span>
-                          <span className="text-[11px] font-mono text-rose-500">
-                            {pg.changedPercent.toFixed(2)}% visual delta
+
+                  {(toolCategory === 'all' || toolCategory === 'protect') && (
+                    <>
+                      {/* PDF Security (Password Protection & Unlock) */}
+                      <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
+                            <Shield className="w-4 h-4 text-neutral-400" />
+                            Password Protect / Unlock
+                          </h2>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                              activeDoc.encrypted
+                                ? 'bg-amber-500/15 text-amber-500'
+                                : 'bg-emerald-500/15 text-emerald-500'
+                            }`}
+                          >
+                            {activeDoc.encrypted ? 'Locked' : 'Unlocked'}
                           </span>
                         </div>
-                        {pg.diffPreviewDataUrl && (
-                          <img
-                            src={pg.diffPreviewDataUrl}
-                            alt={`Diff page ${pg.pageNumber}`}
-                            className="w-full max-h-40 object-contain rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white"
-                          />
-                        )}
-                        <div className="max-h-24 overflow-y-auto text-[11px] font-mono space-y-0.5">
-                          {pg.lines
-                            .filter((l) => l.type !== 'UNCHANGED')
-                            .slice(0, 12)
-                            .map((l, idx) => (
-                              <div
-                                key={`${pg.pageNumber}-${idx}`}
-                                className={
-                                  l.type === 'ADDED'
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-rose-600 dark:text-rose-400'
-                                }
+                        {activeDoc.encrypted ? (
+                          <div className="space-y-3">
+                            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                              Enter the password to unlock this PDF so you can view, edit, or export it.
+                            </p>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="password"
+                                value={unlockPw}
+                                onChange={(e) => setUnlockPw(e.target.value)}
+                                placeholder="Document password"
+                                className="flex-1 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                              />
+                              <button
+                                type="button"
+                                disabled={engine.busy || !unlockPw}
+                                onClick={() => void handleUnlockPdf()}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
                               >
-                                {l.type === 'ADDED' ? '+ ' : '- '}
-                                {l.text}
+                                <Unlock className="w-3.5 h-3.5" />
+                                Unlock
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                              Lock this PDF with a password and choose whether viewers can print, copy, or edit it.
+                            </p>
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                type="password"
+                                value={secUserPw}
+                                onChange={(e) => setSecUserPw(e.target.value)}
+                                placeholder="Open password"
+                                className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                              />
+                              <input
+                                type="password"
+                                value={secOwnerPw}
+                                onChange={(e) => setSecOwnerPw(e.target.value)}
+                                placeholder="Owner password (optional)"
+                                className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-600 dark:text-neutral-300">
+                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={secAllowPrint}
+                                  onChange={(e) => setSecAllowPrint(e.target.checked)}
+                                />
+                                Allow Print
+                              </label>
+                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={secAllowCopy}
+                                  onChange={(e) => setSecAllowCopy(e.target.checked)}
+                                />
+                                Allow Copy
+                              </label>
+                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={secAllowModify}
+                                  onChange={(e) => setSecAllowModify(e.target.checked)}
+                                />
+                                Allow Edit
+                              </label>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={engine.busy || (!secUserPw && !secOwnerPw)}
+                              onClick={() => void handleProtectPdf()}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                              Protect PDF
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Digital Certificate Signing & Verification */}
+                      <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
+                            <ShieldCheck className="w-4 h-4 text-neutral-400" />
+                            Digital Certificate Signing
+                          </h2>
+                          <span className="text-[11px] font-mono text-neutral-400">
+                            {digitalSignatures.length} sig(s)
+                          </span>
+                        </div>
+                        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          Add a tamper-evident digital signature to prove authenticity (uses your .p12 certificate or creates one automatically).
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={certSignerName}
+                            onChange={(e) => setCertSignerName(e.target.value)}
+                            placeholder="Your name"
+                            className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          />
+                          <input
+                            type="text"
+                            value={certReason}
+                            onChange={(e) => setCertReason(e.target.value)}
+                            placeholder="Reason"
+                            className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          />
+                          <input
+                            type="text"
+                            value={certLocation}
+                            onChange={(e) => setCertLocation(e.target.value)}
+                            placeholder="Location"
+                            className="rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => p12InputRef.current?.click()}
+                            className="px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                          >
+                            {certP12Name ? `Cert: ${certP12Name}` : 'Upload .p12 (Optional)'}
+                          </button>
+                          {certP12Name && (
+                            <input
+                              type="password"
+                              value={certPassword}
+                              onChange={(e) => setCertPassword(e.target.value)}
+                              placeholder="Certificate password"
+                              className="w-40 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            disabled={engine.busy || activeDoc.encrypted}
+                            onClick={() => void handleCertifyPdf()}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            Sign &amp; Certify
+                          </button>
+                        </div>
+                        {digitalSignatures.length > 0 && (
+                          <div className="space-y-2 pt-1">
+                            {digitalSignatures.map((sig) => (
+                              <div
+                                key={`${sig.fieldName}-${sig.signDate}`}
+                                className="flex items-center justify-between gap-2 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-medium text-neutral-900 dark:text-white truncate">
+                                    {sig.signerName} · {sig.reason || 'Signed'}
+                                  </div>
+                                  <div className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                                    {sig.location} {sig.selfSigned ? '(Self-signed)' : '(CA-signed)'}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${
+                                    sig.integrityVerified
+                                      ? 'bg-emerald-500/15 text-emerald-500'
+                                      : 'bg-rose-500/15 text-rose-500'
+                                  }`}
+                                >
+                                  {sig.integrityVerified ? 'Verified' : 'Tampered'}
+                                </span>
                               </div>
                             ))}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+
+                  {(toolCategory === 'all' || toolCategory === 'optimize') && (
+                    /* Embedded Images Inspector & Replace */
+                    <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <ImageIcon className="w-4 h-4 text-neutral-400" />
+                          <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                            Images Inside This PDF ({embeddedImages.length})
+                          </h2>
+                        </div>
+                        <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                          Swap any existing photo or logo in place without shifting text
+                        </span>
+                      </div>
+                      {embeddedImages.length === 0 ? (
+                        <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                          {activeDoc.encrypted
+                            ? 'Unlock this PDF to view embedded images.'
+                            : 'No embedded images found in this document.'}
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                          {embeddedImages.map((img) => (
+                            <div
+                              key={`${img.pageNumber}-${img.resourceName}`}
+                              className="flex items-center justify-between gap-3 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                {img.previewDataUrl ? (
+                                  <img
+                                    src={img.previewDataUrl}
+                                    alt={img.resourceName}
+                                    className="w-11 h-11 rounded-lg object-cover border border-neutral-200 dark:border-neutral-700 shrink-0 bg-white"
+                                  />
+                                ) : (
+                                  <div className="w-11 h-11 rounded-lg bg-neutral-200 dark:bg-neutral-800 flex items-center justify-center shrink-0">
+                                    <ImageIcon className="w-4 h-4 text-neutral-400" />
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <div className="text-xs font-medium text-neutral-900 dark:text-white truncate">
+                                    Page {img.pageNumber} · {img.resourceName}
+                                  </div>
+                                  <div className="text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
+                                    {img.widthPx}×{img.heightPx}px
+                                  </div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={engine.busy}
+                                onClick={() => {
+                                  setSwapTarget({
+                                    pageNumber: img.pageNumber,
+                                    resourceName: img.resourceName,
+                                  });
+                                  replaceImageInputRef.current?.click();
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#16181D] hover:bg-neutral-100 dark:hover:bg-neutral-800 text-[11px] font-medium text-neutral-800 dark:text-neutral-200 shrink-0 disabled:opacity-40"
+                              >
+                                Replace
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(toolCategory === 'all' || toolCategory === 'batch') && (
+                    <>
+                      {/* Version & Document Visual Diff */}
+                      <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
+                            <GitCompareArrows className="w-4 h-4 text-neutral-400" />
+                            Compare Changes (Visual &amp; Text Diff)
+                          </h2>
+                          <span className="text-[11px] font-mono text-neutral-400">
+                            Current v{activeDoc.version}
+                          </span>
+                        </div>
+                        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          See what changed between two versions of this PDF or compare it side-by-side with another file.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={diffOtherId}
+                            onChange={(e) => setDiffOtherId(e.target.value)}
+                            className="flex-1 min-w-[140px] rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                          >
+                            <option value="">Compare with an earlier version of this PDF</option>
+                            {documents
+                              .filter((d) => d.id !== activeDoc.id && !d.encrypted)
+                              .map((d) => (
+                                <option key={d.id} value={d.id}>
+                                  Other PDF: {d.filename}
+                                </option>
+                              ))}
+                          </select>
+                          {!diffOtherId && (
+                            <input
+                              type="number"
+                              min={1}
+                              max={Math.max(1, activeDoc.version)}
+                              value={diffCompareVer}
+                              onChange={(e) => setDiffCompareVer(Number(e.target.value))}
+                              title="Version number to compare against"
+                              className="w-20 rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            disabled={engine.busy || activeDoc.encrypted}
+                            onClick={() => void handleRunDiff()}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                          >
+                            <GitCompareArrows className="w-3.5 h-3.5" />
+                            Compare
+                          </button>
+                        </div>
+                        {diffResult && (
+                          <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
+                            {diffResult.pages.map((pg) => (
+                              <div
+                                key={pg.pageNumber}
+                                className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2"
+                              >
+                                <div className="flex items-center justify-between text-xs font-medium">
+                                  <span>Page {pg.pageNumber}</span>
+                                  <span className="text-[11px] font-mono text-rose-500">
+                                    {pg.changedPercent.toFixed(2)}% visual delta
+                                  </span>
+                                </div>
+                                {pg.diffPreviewDataUrl && (
+                                  <img
+                                    src={pg.diffPreviewDataUrl}
+                                    alt={`Diff page ${pg.pageNumber}`}
+                                    className="w-full max-h-40 object-contain rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white"
+                                  />
+                                )}
+                                <div className="max-h-24 overflow-y-auto text-[11px] font-mono space-y-0.5">
+                                  {pg.lines
+                                    .filter((l) => l.type !== 'UNCHANGED')
+                                    .slice(0, 12)
+                                    .map((l, idx) => (
+                                      <div
+                                        key={`${pg.pageNumber}-${idx}`}
+                                        className={
+                                          l.type === 'ADDED'
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-rose-600 dark:text-rose-400'
+                                        }
+                                      >
+                                        {l.type === 'ADDED' ? '+ ' : '- '}
+                                        {l.text}
+                                      </div>
+                                    ))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Batch Automation Pipeline */}
+                      <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
+                              <Play className="w-4 h-4 text-neutral-400" />
+                              Run Multiple Tools at Once
+                            </h2>
+                            <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                              Check the steps you want and apply them all together in one go.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={engine.busy || activeDoc.encrypted}
+                            onClick={() => void handleRunPipeline()}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            Run Selected Steps
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                          <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2">
+                            <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={pipeRedactEnabled}
+                                onChange={(e) => setPipeRedactEnabled(e.target.checked)}
+                              />
+                              1. Find &amp; Black Out
+                            </label>
+                            <input
+                              type="text"
+                              value={pipeRedactQuery}
+                              onChange={(e) => setPipeRedactQuery(e.target.value)}
+                              placeholder="Word or pattern..."
+                              className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
+                            />
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-500 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={pipeRedactRegex}
+                                onChange={(e) => setPipeRedactRegex(e.target.checked)}
+                              />
+                              Use Regex
+                            </label>
+                          </div>
+                          <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2">
+                            <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={pipeWatermarkEnabled}
+                                onChange={(e) => setPipeWatermarkEnabled(e.target.checked)}
+                              />
+                              2. Watermark
+                            </label>
+                            <input
+                              type="text"
+                              value={pipeWatermarkText}
+                              onChange={(e) => setPipeWatermarkText(e.target.value)}
+                              placeholder="CONFIDENTIAL"
+                              className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
+                            />
+                            <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer pt-1">
+                              <input
+                                type="checkbox"
+                                checked={pipeBatesEnabled}
+                                onChange={(e) => setPipeBatesEnabled(e.target.checked)}
+                              />
+                              3. Page Number Prefix
+                            </label>
+                            <input
+                              type="text"
+                              value={pipeBatesPrefix}
+                              onChange={(e) => setPipeBatesPrefix(e.target.value)}
+                              placeholder="DOC-"
+                              className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                          <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2">
+                            <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={pipeOcrEnabled}
+                                onChange={(e) => setPipeOcrEnabled(e.target.checked)}
+                              />
+                              4. Make Searchable (OCR)
+                            </label>
+                            <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={pipeCompressEnabled}
+                                onChange={(e) => setPipeCompressEnabled(e.target.checked)}
+                              />
+                              5. Shrink File Size
+                            </label>
+                            <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer pt-1">
+                              <input
+                                type="checkbox"
+                                checked={pipeProtectEnabled}
+                                onChange={(e) => setPipeProtectEnabled(e.target.checked)}
+                              />
+                              6. Lock with Password
+                            </label>
+                            <input
+                              type="password"
+                              value={pipeProtectPassword}
+                              onChange={(e) => setPipeProtectPassword(e.target.value)}
+                              placeholder="Optional open password"
+                              className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Batch Automation Pipeline */}
-              <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#16181D] p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
-                      <Play className="w-4 h-4 text-neutral-400" />
-                      Batch Automation Pipeline
-                    </h2>
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                      Chain multiple PDF transformations sequentially into a single atomic document version.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={engine.busy || activeDoc.encrypted}
-                    onClick={() => void handleRunPipeline()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                    Run Pipeline
-                  </button>
+                    </>
+                  )}
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2">
-                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={pipeRedactEnabled}
-                        onChange={(e) => setPipeRedactEnabled(e.target.checked)}
-                      />
-                      1. Search &amp; Redact
-                    </label>
-                    <input
-                      type="text"
-                      value={pipeRedactQuery}
-                      onChange={(e) => setPipeRedactQuery(e.target.value)}
-                      placeholder="Pattern / phrase..."
-                      className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
-                    />
-                    <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-500 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={pipeRedactRegex}
-                        onChange={(e) => setPipeRedactRegex(e.target.checked)}
-                      />
-                      Regex
-                    </label>
-                  </div>
-                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2">
-                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={pipeWatermarkEnabled}
-                        onChange={(e) => setPipeWatermarkEnabled(e.target.checked)}
-                      />
-                      2. Watermark Stamp
-                    </label>
-                    <input
-                      type="text"
-                      value={pipeWatermarkText}
-                      onChange={(e) => setPipeWatermarkText(e.target.value)}
-                      placeholder="CONFIDENTIAL"
-                      className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
-                    />
-                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer pt-1">
-                      <input
-                        type="checkbox"
-                        checked={pipeBatesEnabled}
-                        onChange={(e) => setPipeBatesEnabled(e.target.checked)}
-                      />
-                      3. Bates Prefix
-                    </label>
-                    <input
-                      type="text"
-                      value={pipeBatesPrefix}
-                      onChange={(e) => setPipeBatesPrefix(e.target.value)}
-                      placeholder="DOC-"
-                      className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
-                    />
-                  </div>
-                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-3 space-y-2">
-                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={pipeOcrEnabled}
-                        onChange={(e) => setPipeOcrEnabled(e.target.checked)}
-                      />
-                      4. Tesseract OCR ({ocrLanguage || 'eng'})
-                    </label>
-                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={pipeCompressEnabled}
-                        onChange={(e) => setPipeCompressEnabled(e.target.checked)}
-                      />
-                      5. Stream Compression
-                    </label>
-                    <label className="flex items-center gap-2 font-medium text-neutral-900 dark:text-white cursor-pointer pt-1">
-                      <input
-                        type="checkbox"
-                        checked={pipeProtectEnabled}
-                        onChange={(e) => setPipeProtectEnabled(e.target.checked)}
-                      />
-                      6. Lock (AES-256)
-                    </label>
-                    <input
-                      type="password"
-                      value={pipeProtectPassword}
-                      onChange={(e) => setPipeProtectPassword(e.target.value)}
-                      placeholder="Optional open password"
-                      className="w-full rounded-lg bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5 text-xs"
-                    />
-                  </div>
-                </div>
-              </div>
+              )}
             </div>
           </main>
         ) : (
@@ -2268,7 +2609,7 @@ export function App() {
                   void handleUploadFiles(e.dataTransfer.files);
                 }}
                 onClick={() => fileInputRef.current?.click()}
-                className="border border-dashed border-neutral-300 dark:border-neutral-700 hover:border-neutral-900 dark:hover:border-white rounded-2xl p-6 flex flex-col sm:flex-row items-center justify-between gap-4 cursor-pointer bg-white dark:bg-[#14161B] hover:bg-neutral-50/80 dark:hover:bg-[#181B22] transition"
+                className="border border-dashed border-neutral-300 dark:border-neutral-700 hover:border-neutral-900 dark:hover:border-white rounded-2xl p-6 flex flex-col lg:flex-row items-center justify-between gap-4 cursor-pointer bg-white dark:bg-[#14161B] hover:bg-neutral-50/80 dark:hover:bg-[#181B22] transition"
               >
                 <div className="flex items-center gap-4">
                   <div className="w-11 h-11 rounded-xl bg-[#F5F4EC] dark:bg-[#1E2028] border border-neutral-200 dark:border-neutral-700 flex items-center justify-center shrink-0">
@@ -2276,14 +2617,28 @@ export function App() {
                   </div>
                   <div>
                     <div className="text-sm font-semibold text-neutral-900 dark:text-white">
-                      Drop a PDF here or browse to start editing
+                      Drop any PDF, Office doc, Markdown, or image here
                     </div>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                      In-place text editing, PDF.js preview, Office/Markdown conversion, cryptographic signing, and Tesseract OCR.
+                      Edit text, draw &amp; drag signatures, split or merge pages, run OCR, and password-protect PDFs in one place.
                     </p>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {documents.length === 0 && (
+                    <button
+                      type="button"
+                      disabled={engine.busy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleCreateSamplePdf();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-500/25 transition"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Try Sample PDF
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -2317,8 +2672,8 @@ export function App() {
                     <FileImage className="w-3.5 h-3.5" />
                     Images → PDF
                   </button>
-                  <span className="px-3.5 py-1.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-800 dark:text-neutral-100">
-                    Select PDF
+                  <span className="px-3.5 py-1.5 rounded-xl bg-[#1C1D20] dark:bg-white text-xs font-medium text-white dark:text-neutral-950">
+                    Choose File
                   </span>
                 </div>
               </div>
@@ -2375,6 +2730,30 @@ export function App() {
                                   )}
                                 </div>
                                 <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setActiveDoc(doc);
+                                      setCurrentPage(1);
+                                      setSelectedPages([]);
+                                      setOrganizerDraft(
+                                        doc.pages.map((p) => ({
+                                          pageNumber: p.pageNumber,
+                                          rotateDelta: 0,
+                                        }))
+                                      );
+                                      setSection('organizer');
+                                    }}
+                                    title="Organize & split pages"
+                                    className={`p-1 rounded-md opacity-0 group-hover:opacity-100 transition ${
+                                      isSelected
+                                        ? 'hover:bg-white/10 text-neutral-300 opacity-80'
+                                        : 'hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-500'
+                                    }`}
+                                  >
+                                    <Scissors className="w-3.5 h-3.5" />
+                                  </button>
                                   <a
                                     href={`/api/documents/${doc.id}/file?v=${doc.version}&workspace=${encodeURIComponent(workspaceUser || 'default')}`}
                                     download={doc.filename}
@@ -2475,6 +2854,90 @@ export function App() {
             setNotice(`Click anywhere on page ${currentPage} to place your signature`);
           }}
         />
+      )}
+
+      {/* Extract / Split Pages Modal */}
+      {splitModalOpen && activeDoc && (
+        <div className="fixed inset-0 z-50 bg-neutral-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 rounded-2xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Scissors className="w-4 h-4 text-neutral-900 dark:text-white" />
+                <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                  Extract Pages to New PDF
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSplitModalOpen(false)}
+                className="text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              Choose which pages from <span className="font-medium text-neutral-800 dark:text-neutral-200">{activeDoc.filename}</span> (1–{activeDoc.pageCount}) to extract:
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSplitModalRange(`${currentPage}`)}
+                className="px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-[11px] font-medium text-neutral-700 dark:text-neutral-200"
+              >
+                Current page ({currentPage})
+              </button>
+              {activeDoc.pageCount > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSplitModalRange(`1-${Math.ceil(activeDoc.pageCount / 2)}`)}
+                    className="px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-[11px] font-medium text-neutral-700 dark:text-neutral-200"
+                  >
+                    First half (1–{Math.ceil(activeDoc.pageCount / 2)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSplitModalRange(`${Math.ceil(activeDoc.pageCount / 2) + 1}-${activeDoc.pageCount}`)
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-[11px] font-medium text-neutral-700 dark:text-neutral-200"
+                  >
+                    Second half ({Math.ceil(activeDoc.pageCount / 2) + 1}–{activeDoc.pageCount})
+                  </button>
+                </>
+              )}
+            </div>
+            <div>
+              <label className="block text-xs text-neutral-500 dark:text-neutral-400 mb-1">
+                Page numbers or ranges (e.g. 1-2, 4)
+              </label>
+              <input
+                type="text"
+                value={splitModalRange}
+                onChange={(e) => setSplitModalRange(e.target.value)}
+                placeholder={`1-${activeDoc.pageCount}`}
+                className="w-full rounded-xl bg-neutral-50 dark:bg-[#0F1115] border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs text-neutral-900 dark:text-white outline-none focus:border-neutral-900 dark:focus:border-white"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSplitModalOpen(false)}
+                className="px-3.5 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-xs font-medium text-neutral-700 dark:text-neutral-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={engine.busy || !splitModalRange.trim()}
+                onClick={() => void handleConfirmSplitModal()}
+                className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
+              >
+                Extract PDF
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Merge Modal */}
@@ -2638,6 +3101,59 @@ export function App() {
                 className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950 disabled:opacity-40"
               >
                 Generate PDF
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Preferences Modal */}
+      {preferencesOpen && (
+        <div className="fixed inset-0 z-50 bg-neutral-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-[#16181D] border border-neutral-200 dark:border-neutral-800 rounded-2xl p-6 space-y-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Settings className="w-4 h-4 text-neutral-900 dark:text-white" />
+                <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                  Preferences
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreferencesOpen(false)}
+                className="text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <label className="flex items-start justify-between gap-4 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0F1115] p-4 cursor-pointer">
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-neutral-900 dark:text-white">
+                    Multi-Folder Workspaces
+                  </div>
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                    Show a folder switcher in the sidebar to keep separate sets of PDFs (optional — most people only need one document list).
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={workspacesEnabled}
+                  onChange={handleToggleWorkspacesEnabled}
+                  aria-label="Enable multi-folder workspaces"
+                  className="mt-1 h-4 w-4 rounded accent-[#1C1D20] dark:accent-white shrink-0"
+                />
+              </label>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setPreferencesOpen(false)}
+                className="px-4 py-2 rounded-xl bg-[#1C1D20] dark:bg-white hover:opacity-90 text-xs font-medium text-white dark:text-neutral-950"
+              >
+                Done
               </button>
             </div>
           </div>

@@ -170,7 +170,7 @@ export function PdfViewer({
   }, [pdfProxy, pageNumber, scale]);
 
   const modeBtn = (active: boolean) =>
-    `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition ${
+    `inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] font-medium transition whitespace-nowrap ${
       active
         ? 'bg-[#1C1D20] dark:bg-white text-white dark:text-neutral-950 shadow-xs'
         : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800/70'
@@ -178,55 +178,70 @@ export function PdfViewer({
 
   const footerHint = () => {
     if (tool === 'edit-text') {
-      return `Click any dashed text block to edit inline (${textRuns.length} blocks on page ${pageNumber})`;
+      return `Click any highlighted text block to edit in place (${textRuns.length} blocks on page ${pageNumber})`;
     }
-    if (tool === 'add-text') return 'Click anywhere on the page sheet to insert new text';
-    if (tool === 'highlight') return 'Drag across text or areas to add translucent highlights';
-    if (tool === 'redact') return 'Drag rectangles over sensitive text to strip it permanently';
-    if (tool === 'crop') return 'Drag a rectangle on the page to set the new CropBox';
+    if (tool === 'add-text') return 'Click anywhere on the page to place new text';
+    if (tool === 'highlight') return 'Drag over text or an area to add a highlight';
+    if (tool === 'redact') return 'Drag a box over sensitive info to permanently black it out';
+    if (tool === 'crop') return 'Drag a box to crop the visible area of the page';
     if (tool === 'sign' || tool === 'add-image') {
       return pendingStamp
         ? `Click to place your ${pendingStamp.label}, drag it to reposition or resize, then click Stamp`
-        : 'Choose a signature or image to place';
+        : 'Draw a signature or upload an image to stamp onto the page';
     }
-    return 'Preview mode — pick a tool above to edit, sign, highlight, or redact';
+    return 'View mode — pick a tool above to edit text, highlight, sign, or redact';
   };
 
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-neutral-100/80 dark:bg-[#0D0F13] transition-colors">
       {/* Editor sub-toolbar */}
-      <div className="h-12 bg-white dark:bg-[#14161B] border-b border-neutral-200 dark:border-neutral-800 px-4 flex items-center justify-between gap-2 overflow-x-auto shrink-0 transition-colors">
-        <div className="flex items-center gap-1 bg-neutral-100/90 dark:bg-[#0F1115] p-1 rounded-xl border border-neutral-200/70 dark:border-neutral-800 shrink-0">
-          <button type="button" onClick={() => onToolChange('view')} className={modeBtn(tool === 'view')}>
+      <div className="min-h-12 py-1.5 bg-white dark:bg-[#14161B] border-b border-neutral-200 dark:border-neutral-800 px-3 flex flex-wrap items-center justify-between gap-2 shrink-0 transition-colors">
+        <div className="flex flex-wrap items-center gap-0.5 bg-neutral-100/90 dark:bg-[#0F1115] p-1 rounded-xl border border-neutral-200/70 dark:border-neutral-800">
+          <button
+            type="button"
+            title="View & pan PDF without editing"
+            onClick={() => onToolChange('view')}
+            className={modeBtn(tool === 'view')}
+          >
             <MousePointer className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">View</span>
           </button>
+
+          <span className="h-4 w-px bg-neutral-200 dark:bg-neutral-800 mx-0.5" aria-hidden="true" />
+
           <button
             type="button"
+            title="Click existing text to edit it"
             onClick={() => onToolChange('edit-text')}
             className={modeBtn(tool === 'edit-text')}
           >
             <Type className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Edit Text</span>
+            <span className="hidden sm:inline">Edit</span>
           </button>
           <button
             type="button"
+            title="Insert new text anywhere on the page"
             onClick={() => onToolChange('add-text')}
             className={modeBtn(tool === 'add-text')}
           >
             <PlusSquare className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Add Text</span>
+            <span className="hidden sm:inline">Text</span>
           </button>
+
+          <span className="h-4 w-px bg-neutral-200 dark:bg-neutral-800 mx-0.5" aria-hidden="true" />
+
           <button
             type="button"
+            title="Drag to highlight sections"
             onClick={() => onToolChange('highlight')}
             className={modeBtn(tool === 'highlight')}
           >
             <Highlighter className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Highlight</span>
+            <span className="hidden sm:inline">Highlight</span>
           </button>
           <button
             type="button"
+            title="Draw or upload a signature to place and drag"
             onClick={() => {
               onToolChange('sign');
               onOpenSignatureModal();
@@ -234,10 +249,11 @@ export function PdfViewer({
             className={modeBtn(tool === 'sign')}
           >
             <PenTool className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Sign</span>
+            <span className="hidden sm:inline">Sign</span>
           </button>
           <button
             type="button"
+            title="Insert a PNG or JPEG image"
             onClick={() => {
               onToolChange('add-image');
               onPickImageClick();
@@ -245,23 +261,28 @@ export function PdfViewer({
             className={modeBtn(tool === 'add-image')}
           >
             <ImagePlus className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Image</span>
+            <span className="hidden sm:inline">Image</span>
           </button>
+
+          <span className="h-4 w-px bg-neutral-200 dark:bg-neutral-800 mx-0.5" aria-hidden="true" />
+
           <button
             type="button"
+            title="Permanently black out sensitive content"
             onClick={() => onToolChange('redact')}
             className={modeBtn(tool === 'redact')}
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Redact</span>
+            <span className="hidden sm:inline">Redact</span>
           </button>
           <button
             type="button"
+            title="Trim page margins by dragging a crop box"
             onClick={() => onToolChange('crop')}
             className={modeBtn(tool === 'crop')}
           >
             <Crop className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Crop</span>
+            <span className="hidden sm:inline">Crop</span>
           </button>
         </div>
 
